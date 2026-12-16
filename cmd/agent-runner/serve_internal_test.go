@@ -1,0 +1,150 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/crelua/agent-runner/internal/httpapi"
+	"github.com/crelua/agent-runner/internal/jobdef"
+	"github.com/crelua/agent-runner/internal/queue"
+	"github.com/crelua/agent-runner/internal/worker"
+)
+
+const internalToken = "internal-secret-token"
+
+// stubCanceler は取消を呼ばれない前提の依存先。
+type stubCanceler struct{}
+
+func (stubCanceler) Cancel(context.Context, string) (queue.Job, queue.CancelDisposition, error) {
+	return queue.Job{}, 0, httpapi.ErrUnavailable
+}
+
+// stubDefinitions は種別を持たない定義集合。
+type stubDefinitions struct{}
+
+func (stubDefinitions) Lookup(string) (*jobdef.Definition, bool) { return nil, false }
+
+// syncBuffer はログ出力を並行に読めるよう保護する。
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// newFaultService は実 DB・実 API・実待受で service を組み立て、ワーカーの終了だけをテストが与える。
+func newFaultService(t *testing.T, logs *syncBuffer) (*service, *queue.Queue) {
+	t.Helper()
+	q, err := queue.Open(t.Context(), filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = q.Close() })
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := newRetainedListener(inner)
+	t.Cleanup(func() { _ = ln.release() })
+
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	api, err := httpapi.New(httpapi.Options{
+		Addr:        ln.Addr().String(),
+		Token:       internalToken,
+		Definitions: stubDefinitions{},
+		Jobs:        q,
+		Canceler:    stubCanceler{},
+		Logger:      logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker := &inflight{}
+	server := api.NewServer()
+	server.Handler = tracker.wrap(server.Handler)
+	svc := &service{
+		logger:     logger,
+		listener:   ln,
+		queue:      q,
+		api:        api,
+		server:     server,
+		inflight:   tracker,
+		stopWorker: func() {},
+		workerDone: make(chan error, 1),
+		serveDone:  make(chan error, 1),
+	}
+	svc.run()
+	return svc, q
+}
+
+func TestWaitStopsAcceptingAndFailsOnWorkerFault(t *testing.T) {
+	logs := &syncBuffer{}
+	svc, q := newFaultService(t, logs)
+	addr := svc.listener.Addr().String()
+
+	svc.workerDone <- fmt.Errorf("%w: finish: 模擬", worker.ErrFault)
+	code := svc.wait(t.Context())
+
+	if code != exitFailure {
+		t.Fatalf("終了コード = %d, want %d", code, exitFailure)
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://"+addr+"/healthz", nil)
+	req.Header.Set("Authorization", "Bearer "+internalToken)
+	rec := httptest.NewRecorder()
+	svc.api.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("障害停止後の healthz = %d, want 503", rec.Code)
+	}
+	if _, err := q.Get(context.Background(), "1"); err == nil || strings.Contains(err.Error(), "not found") {
+		t.Fatalf("障害停止後に DB が閉じられていない: %v", err)
+	}
+	if other, err := net.Listen("tcp", addr); err != nil {
+		t.Fatalf("障害停止後に待受が解放されていない: %v", err)
+	} else {
+		_ = other.Close()
+	}
+	assertFaultLogged(t, logs.String())
+}
+
+func assertFaultLogged(t *testing.T, text string) {
+	t.Helper()
+	if strings.Contains(text, internalToken) {
+		t.Fatalf("ログに認証トークンが含まれる:\n%s", text)
+	}
+	var fault, stopped bool
+	for line := range strings.Lines(text) {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("構造化されていないログ行: %s", line)
+		}
+		switch {
+		case event["event"] == "serve_fault" && event["reason"] == "worker_fault":
+			fault = true
+		case event["event"] == "serve_stopped" && event["result"] == "failure":
+			stopped = true
+		}
+	}
+	if !fault || !stopped {
+		t.Fatalf("障害停止のログがない:\n%s", text)
+	}
+}
