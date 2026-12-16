@@ -52,9 +52,17 @@ func (a *API) authorized(values []string) bool {
 }
 
 // reject は呼出元の検証で拒否した要求に応答する。要求本文は読まない。
+//
+// Connection: close を設定すると net/http は応答後に接続を閉じ、Keep-Alive で再利用しない。
+// また応答ヘッダを書く前に未読の要求本文の読み捨て（ドレイン）を待たない。未認証の呼出元が
+// 同じ接続で要求を重ねて接続を保持し続けることを防ぐ。なお net/http は接続を閉じる前に
+// 未読本文を ReadTimeout を上限として読み捨てる。アプリ側からこのヘッダを付与するのは
+// 本メソッドだけとし、認証済みの応答では Keep-Alive を維持する。
 func (a *API) reject(w http.ResponseWriter, r *http.Request, rej rejection) {
+	header := w.Header()
+	header.Set("Connection", "close")
 	if rej.status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", "Bearer")
+		header.Set("WWW-Authenticate", "Bearer")
 	}
 	a.writeError(w, r, rej.status, rej.code)
 }

@@ -56,6 +56,7 @@ func TestHostRejected(t *testing.T) {
 				rec := e.serve(req)
 
 				assertError(t, rec, http.StatusForbidden, "forbidden")
+				assertConnectionClose(t, rec.Result().Header)
 				if n := e.sideEffects(); n != 0 {
 					t.Fatalf("拒否した要求で依存先が %d 回呼ばれた", n)
 				}
@@ -88,6 +89,7 @@ func TestOriginRejected(t *testing.T) {
 				rec := e.serve(req)
 
 				assertError(t, rec, http.StatusForbidden, "forbidden")
+				assertConnectionClose(t, rec.Result().Header)
 				if n := e.sideEffects(); n != 0 {
 					t.Fatalf("拒否した要求で依存先が %d 回呼ばれた", n)
 				}
@@ -130,6 +132,7 @@ func TestAuthorizationRejected(t *testing.T) {
 				if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
 					t.Fatalf("WWW-Authenticate = %q", got)
 				}
+				assertConnectionClose(t, rec.Result().Header)
 				if n := e.sideEffects(); n != 0 {
 					t.Fatalf("拒否した要求で依存先が %d 回呼ばれた", n)
 				}
@@ -149,6 +152,7 @@ func TestForbiddenTakesPrecedenceOverUnauthorized(t *testing.T) {
 		rec := e.serve(req)
 
 		assertError(t, rec, http.StatusForbidden, "forbidden")
+		assertConnectionClose(t, rec.Result().Header)
 	}
 }
 
@@ -173,6 +177,7 @@ func TestAcceptedCallers(t *testing.T) {
 					t.Fatalf("状態 = %d, want %d（本文 %q）", rec.Code, wantStatus[ep.name], rec.Body.String())
 				}
 				assertJSONHeaders(t, rec.Result().Header)
+				assertNoConnectionHeader(t, rec.Result().Header)
 			})
 		}
 	}
@@ -204,4 +209,73 @@ func TestPreflightNotAllowed(t *testing.T) {
 	rec := e.serve(req)
 
 	assertError(t, rec, http.StatusUnauthorized, "unauthorized")
+	assertConnectionClose(t, rec.Result().Header)
+}
+
+// 認証済み要求へのエラー応答（API.reject() 以外）には、アプリ側から Connection ヘッダを付けない。
+// 413 など net/http が自ら接続を閉じる応答は対象外とする。
+func TestAuthenticatedErrorsKeepConnection(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		code   string
+		build  func() *http.Request
+		setup  func(*env)
+	}{
+		{"400 不正な本文", http.StatusBadRequest, "invalid_request",
+			func() *http.Request { return newRequest(http.MethodPost, "/jobs", "{") }, nil},
+		{"404 未知の経路", http.StatusNotFound, "not_found",
+			func() *http.Request { return newRequest(http.MethodGet, "/unknown", "") }, nil},
+		{"405 メソッド不一致", http.StatusMethodNotAllowed, "method_not_allowed",
+			func() *http.Request { return newRequest(http.MethodPost, "/healthz", "") }, nil},
+		{"409 冪等衝突", http.StatusConflict, "idempotency_conflict",
+			func() *http.Request {
+				return newRequest(http.MethodPost, "/jobs", `{"type":"noparams","params":{},"idempotencyKey":"k1"}`)
+			},
+			func(e *env) {
+				e.jobs.enqueue = func(queue.Submission) (queue.EnqueueResult, error) {
+					return queue.EnqueueResult{}, &queue.IdempotencyConflict{ExistingID: "3"}
+				}
+			}},
+		{"415 Content-Type 不正", http.StatusUnsupportedMediaType, "unsupported_media_type",
+			func() *http.Request {
+				req := newRequest(http.MethodPost, "/jobs", `{"type":"noparams","params":{}}`)
+				req.Header.Set("Content-Type", "text/plain")
+				return req
+			}, nil},
+		{"503 停止中", http.StatusServiceUnavailable, "unavailable",
+			func() *http.Request { return newRequest(http.MethodGet, "/healthz", "") },
+			func(e *env) { e.api.Stop() }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newGuardEnv(t)
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+
+			rec := e.serve(tc.build())
+
+			assertError(t, rec, tc.status, tc.code)
+			assertNoConnectionHeader(t, rec.Result().Header)
+		})
+	}
+}
+
+// assertConnectionClose は応答ヘッダの Connection が close だけであることを確認する。
+func assertConnectionClose(t *testing.T, header http.Header) {
+	t.Helper()
+
+	if got := header.Values("Connection"); len(got) != 1 || got[0] != "close" {
+		t.Fatalf("Connection = %q, want [close]", got)
+	}
+}
+
+// assertNoConnectionHeader はアプリ側が Connection ヘッダを付与していないことを確認する。
+func assertNoConnectionHeader(t *testing.T, header http.Header) {
+	t.Helper()
+
+	if got := header.Values("Connection"); len(got) != 0 {
+		t.Fatalf("Connection = %q, want なし", got)
+	}
 }
