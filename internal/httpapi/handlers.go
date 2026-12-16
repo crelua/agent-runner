@@ -1,0 +1,197 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strings"
+
+	"github.com/crelua/agent-runner/internal/jobdef"
+	"github.com/crelua/agent-runner/internal/queue"
+)
+
+// maxBodyBytes は投入本文の上限（64 KiB）。これを超える本文は 413 とする。
+const maxBodyBytes = 64 << 10
+
+// handleSubmit は POST /jobs を処理する。形式・サイズ・JSON・定義の検証をすべて通過した
+// 入力だけをキューへ渡す。
+func (a *API) handleSubmit(w http.ResponseWriter, r *http.Request) {
+	if !isJSONContentType(r.Header.Values("Content-Type")) {
+		a.writeError(w, r, http.StatusUnsupportedMediaType, codeUnsupportedMediaType)
+		return
+	}
+	body, status, code := readBody(w, r)
+	if status != 0 {
+		a.writeError(w, r, status, code)
+		return
+	}
+	req, ok := decodeSubmit(body)
+	if !ok {
+		a.writeError(w, r, http.StatusBadRequest, codeInvalidRequest)
+		return
+	}
+
+	submission, status, code := a.validateSubmit(req)
+	if status != 0 {
+		a.writeError(w, r, status, code)
+		return
+	}
+
+	result, err := a.jobs.Enqueue(r.Context(), submission)
+	var conflict *queue.IdempotencyConflict
+	switch {
+	case errors.As(err, &conflict):
+		a.writeErrorBody(w, r, http.StatusConflict, errorBody{Code: codeIdempotencyConflict, ID: conflict.ExistingID})
+	case err != nil:
+		a.writeFailure(w, r, "enqueue", err)
+	case result.Created:
+		a.logJob(r.Context(), "job_submitted", result.Job)
+		writeJSON(w, http.StatusCreated, newJobResponse(result.Job))
+	default:
+		writeJSON(w, http.StatusOK, newJobResponse(result.Job))
+	}
+}
+
+// validateSubmit は種別・パラメータ・作業ディレクトリを定義で検証し、キューへ渡す入力を作る。
+// 作業ディレクトリは基底からの正規化済み相対パス、ダイジェストは受付時の定義の値を渡す。
+func (a *API) validateSubmit(req submitRequest) (queue.Submission, int, string) {
+	def, ok := a.defs.Lookup(req.Type)
+	if !ok {
+		return queue.Submission{}, http.StatusBadRequest, codeUnknownType
+	}
+	inv, err := def.Prepare(req.Params, req.WorkDir)
+	switch {
+	case errors.Is(err, jobdef.ErrInvalidParams):
+		return queue.Submission{}, http.StatusBadRequest, codeInvalidParams
+	case errors.Is(err, jobdef.ErrInvalidWorkDir):
+		return queue.Submission{}, http.StatusBadRequest, codeInvalidWorkDir
+	case errors.Is(err, jobdef.ErrDefinitionUnavailable):
+		// 読込後に固定実行ファイル・基底ディレクトリの実体が定義と一致しなくなった状態で、
+		// 要求の内容では解消できない運用側の障害として扱う。
+		a.logger.Warn("job_definition_unavailable",
+			slog.String("event", "job_definition_unavailable"),
+			slog.String("type", def.Type()))
+		return queue.Submission{}, http.StatusInternalServerError, codeDefinitionUnavailable
+	case err != nil:
+		return queue.Submission{}, http.StatusInternalServerError, codeInternal
+	}
+	return queue.Submission{
+		Type:             def.Type(),
+		Params:           req.Params,
+		WorkDir:          inv.WorkDir,
+		DefinitionDigest: inv.Digest,
+		IdempotencyKey:   req.IdempotencyKey,
+	}, 0, ""
+}
+
+// handleGet は GET /jobs/{id} を処理する。
+func (a *API) handleGet(w http.ResponseWriter, r *http.Request, id string) {
+	job, err := a.jobs.Get(r.Context(), id)
+	if err != nil {
+		a.writeFailure(w, r, "get", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, newJobResponse(job))
+}
+
+// handleCancel は POST /jobs/{id}/cancel を処理する。本文は空に限る。取消はワーカーの操作
+// 1回に委譲し、待機取消・実行中受理・既終端・不明 id・一時失敗を 200/202/200/404/503 へ写像する。
+func (a *API) handleCancel(w http.ResponseWriter, r *http.Request, id string) {
+	if !isEmptyBody(r) {
+		a.writeError(w, r, http.StatusBadRequest, codeInvalidRequest)
+		return
+	}
+
+	job, disposition, err := a.canceler.Cancel(r.Context(), id)
+	if err != nil {
+		a.writeFailure(w, r, "cancel", err)
+		return
+	}
+	switch disposition {
+	case queue.CanceledQueued, queue.AlreadyTerminal:
+		a.logJob(r.Context(), "job_cancel", job)
+		writeJSON(w, http.StatusOK, newJobResponse(job))
+	case queue.CancelRequested:
+		a.logJob(r.Context(), "job_cancel", job)
+		writeJSON(w, http.StatusAccepted, newJobResponse(job))
+	default:
+		a.writeError(w, r, http.StatusInternalServerError, codeInternal)
+	}
+}
+
+// writeFailure は依存先のエラーを公開状態へ写像する。不明 id は 404、停止中・DB の一時失敗・
+// コミット未確認・要求の中断は 503、それ以外は 500 とし、生のエラーは応答にもログにも出さない。
+func (a *API) writeFailure(w http.ResponseWriter, r *http.Request, operation string, err error) {
+	switch {
+	case operation != "enqueue" && errors.Is(err, queue.ErrNotFound):
+		a.writeError(w, r, http.StatusNotFound, codeNotFound)
+	case isTemporary(err):
+		a.writeError(w, r, http.StatusServiceUnavailable, codeUnavailable)
+	default:
+		a.logger.Warn("http_dependency_failed",
+			slog.String("event", "http_dependency_failed"),
+			slog.String("operation", operation))
+		a.writeError(w, r, http.StatusInternalServerError, codeInternal)
+	}
+}
+
+func isTemporary(err error) bool {
+	return errors.Is(err, ErrUnavailable) ||
+		errors.Is(err, queue.ErrBusy) ||
+		errors.Is(err, queue.ErrCommit) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+func (a *API) logJob(ctx context.Context, event string, job queue.Job) {
+	a.logger.LogAttrs(ctx, slog.LevelInfo, event,
+		slog.String("event", event),
+		slog.String("job_id", job.ID),
+		slog.String("state", string(job.State)),
+	)
+}
+
+// isJSONContentType は Content-Type が単一の application/json（charset は utf-8 のみ可）かを返す。
+func isJSONContentType(values []string) bool {
+	if len(values) != 1 {
+		return false
+	}
+	mediaType, params, err := mime.ParseMediaType(values[0])
+	if err != nil || mediaType != "application/json" {
+		return false
+	}
+	for name, value := range params {
+		if name != "charset" || !strings.EqualFold(value, "utf-8") {
+			return false
+		}
+	}
+	return true
+}
+
+// readBody は投入本文を上限付きで読み取る。失敗時は HTTP 状態とエラーコードを返す。
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, string) {
+	if r.ContentLength > maxBodyBytes {
+		return nil, http.StatusRequestEntityTooLarge, codePayloadTooLarge
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return nil, http.StatusRequestEntityTooLarge, codePayloadTooLarge
+	case err != nil:
+		return nil, http.StatusBadRequest, codeInvalidRequest
+	}
+	return body, 0, ""
+}
+
+// isEmptyBody は本文が空であることを確認する。長さ不明の本文は1バイトだけ読んで判定する。
+func isEmptyBody(r *http.Request) bool {
+	if r.ContentLength > 0 {
+		return false
+	}
+	n, err := io.ReadFull(r.Body, make([]byte, 1))
+	return n == 0 && errors.Is(err, io.EOF)
+}
