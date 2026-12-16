@@ -18,15 +18,42 @@
 ## 3. 設計資料・開発環境
 
 - 基本設計: `docs/architecture.md`
-- 個別詳細設計、ディレクトリ構成、Go バージョン、SQLite ドライバ等の依存ライブラリ、ビルド・テスト・静的検査コマンドは事前調査および実装計画で確定し、本ファイルまたは関連資料を更新する。存在しない設計資料を既存仕様として扱わない。
+- 個別詳細設計、ディレクトリ構成、依存ライブラリ等の確定事項は、承認済みの実装計画および関連資料に従う。存在しない設計資料を既存仕様として扱わない。
 
 ### 3.1 Go コーディング規約と必須検証
 
 - 共通コーディング規約に加え、Go 固有の技術別規約として `docs/go-coding-guidelines.md` を採用する。コメント言語（日本語統一）、構造化、テスト粒度などの明示事項は同規約に従う。
 - 外部参照として [Google Go Style Guide](https://google.github.io/styleguide/go/) の Guide・Decisions を基礎とし、Best Practices および [Uber Go Style Guide](https://github.com/uber-go/guide/blob/master/style.md) を推奨事項として参照する。確定した設計・安全性制約および `docs/go-coding-guidelines.md` を外部ガイドより優先し、矛盾は報告する。
-- Go コードを含む実装では、リポジトリルートで `golangci-lint config verify` と `golangci-lint run ./...` を必須検証とする。既存の計画上の検証も維持する。ツールのバージョン・コマンド・結果を報告し、未実行や失敗を PASS としない。
+- Go コードを含む実装では、リポジトリルートで §3.2 に定める必須検証（通常ビルド、配布ビルド、`-race` テスト、`golangci-lint config verify`、`golangci-lint run ./...`）を実行する。既存の計画上の検証（`.github/workflows/plan-validator.yml` 等）も維持する。ツールのバージョン・実行環境・コマンド・結果を報告し、未実行や失敗を PASS としない。
 - 設定はルートの `.golangci.yml` を使用する（`golangci-lint` v2 形式）。`gocognit` は可読性・保守性向上を目的とし、数値を下げるためだけの無意味な分割・抽象化を禁止する。正当な制約により例外が必要な場合のみ、理由付きの対象箇所限定 `//nolint:gocognit` をレビュー承認のうえ許容する。
-- Go バージョンおよび `golangci-lint` v2 の固定バージョン・CI 設定は初回 Go コード導入時に確定する。
+
+### 3.2 固定ツールチェーン・検証環境・CI
+
+ローカル開発環境（macOS）と Linux CI で同一のツールバージョン・検証条件を用いる。
+
+| 項目 | 固定値・設定 | 備考 |
+|---|---|---|
+| Go モジュール | `github.com/crelua/agent-runner` | `go.mod` |
+| `go` ディレクティブ | `go 1.26.0` | `go.mod`（純 Go SQLite ドライバ `modernc.org/sqlite` の要件に対応） |
+| 基準 Go ツールチェーン | `go1.27.5`（`1.27.5`） | ローカル・CI 共通（`go.mod` の `toolchain go1.27.5` と一致させる） |
+| `golangci-lint` | `v2.16.0`（Go `1.27.5` でビルド） | モジュールの `go` ディレクティブ以上の Go でビルドされたバイナリが必要 |
+| Go 用 CI | `.github/workflows/go.yml` | Linux ホステッド（`ubuntu-latest`）、`permissions: contents: read`、実データ・トークン不要 |
+| 既存計画検証 CI | `.github/workflows/plan-validator.yml` | 既存条件を維持し、変更・緩和しない |
+
+- **同一条件の `golangci-lint` 導入手順（ローカル・CI 共通）**:
+  - 基準ツールチェーン Go `1.27.5` を用いて `GOTOOLCHAIN=go1.27.5 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0`（必要に応じて `GOBIN` を指定）でビルドする。
+  - 導入後に `golangci-lint --version` で `version 2.16.0` かつ `built with go1.27.5` であることを確認する。
+- **必須検証コマンド（リポジトリルートで実行）**:
+  1. 検査対象パッケージ確認: `go list ./...`（実パッケージが存在することを確認し、対象なしによる偽合格を避ける）
+  2. 通常ビルド: `go build ./...`
+  3. 配布ビルド（CGO 無効）: `CGO_ENABLED=0 go build ./...`
+  4. テストおよび競合検出: `go test -race ./...`（`-race` は対応するネイティブ環境で実行し、配布ビルドの `CGO_ENABLED=0` と分離する）
+  5. lint 設定検証: `golangci-lint config verify`（外部ホストからスキーマを取得するため、スキーマ取得および依存モジュール取得が可能な環境で実行する）
+  6. 静的解析: `golangci-lint run ./...`
+- **運用制約・記録事項**:
+  - 共有 CI（`.github/workflows/go.yml`、`.github/workflows/plan-validator.yml`）および `.golangci.yml` の規則を緩和しない。
+  - 検証報告には、使用した `go version`、`golangci-lint --version`、実行環境（OS/アーキテクチャ）、コマンド、結果および CI 実行結果への参照を記録し、ローカルと CI の乖離を識別可能にする。
+  - `govulncheck ./...`、`gosec ./...` 等の定期セキュリティ監査は §5 に従う。
 
 ## 4. 作業環境と Git 運用
 

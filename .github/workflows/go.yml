@@ -1,0 +1,129 @@
+name: Go quality gate
+
+on:
+  push:
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.golangci.yml'
+      - '.github/workflows/go.yml'
+      - 'cmd/**'
+      - 'internal/**'
+  pull_request:
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.golangci.yml'
+      - '.github/workflows/go.yml'
+      - 'cmd/**'
+      - 'internal/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-quality-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GO_TOOLCHAIN_VERSION: '1.27.5'
+  GOLANGCI_LINT_VERSION: 'v2.16.0'
+  GOTOOLCHAIN: local
+
+jobs:
+  quality-gate:
+    name: Go build, test (-race), and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pinned Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_TOOLCHAIN_VERSION }}
+          check-latest: false
+          cache: true
+
+      - name: Verify Go toolchain and target packages
+        run: |
+          set -euo pipefail
+          go_ver="$(go version)"
+          echo "${go_ver}"
+          go env GOOS GOARCH CGO_ENABLED GOTOOLCHAIN
+
+          case "${go_ver}" in
+            *"go${GO_TOOLCHAIN_VERSION} "*) ;;
+            *)
+              echo "Unexpected Go version: ${go_ver} (expected go${GO_TOOLCHAIN_VERSION})" >&2
+              exit 1
+              ;;
+          esac
+
+          mod_toolchain="$(awk '$1 == "toolchain" { print $2; exit }' go.mod)"
+          echo "go.mod toolchain: ${mod_toolchain}"
+          if [ "${mod_toolchain}" != "go${GO_TOOLCHAIN_VERSION}" ]; then
+            echo "go.mod toolchain (${mod_toolchain}) does not match pinned CI toolchain (go${GO_TOOLCHAIN_VERSION})" >&2
+            exit 1
+          fi
+
+          pkgs="$(go list ./...)"
+          echo "Target packages:"
+          echo "${pkgs}"
+          if [ -z "${pkgs}" ]; then
+            echo "No Go packages found; refusing vacuous pass" >&2
+            exit 1
+          fi
+
+      - name: Build (native)
+        run: go build ./...
+
+      - name: Build (distribution, CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: '0'
+        run: go build ./...
+
+      - name: Test with race detector
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 ./...
+
+      - name: Cache golangci-lint binary
+        id: cache-golangci-lint
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/agent-runner-tools/bin
+          key: golangci-lint-${{ runner.os }}-${{ runner.arch }}-go${{ env.GO_TOOLCHAIN_VERSION }}-${{ env.GOLANGCI_LINT_VERSION }}
+
+      - name: Install golangci-lint built with pinned Go toolchain
+        if: steps.cache-golangci-lint.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/.cache/agent-runner-tools/bin"
+          GOBIN="${HOME}/.cache/agent-runner-tools/bin" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+
+      - name: Verify golangci-lint version
+        run: |
+          set -euo pipefail
+          echo "${HOME}/.cache/agent-runner-tools/bin" >> "${GITHUB_PATH}"
+          lint_ver="$("${HOME}/.cache/agent-runner-tools/bin/golangci-lint" --version)"
+          echo "${lint_ver}"
+
+          expected_ver="${GOLANGCI_LINT_VERSION#v}"
+          case "${lint_ver}" in
+            *"version ${expected_ver} built with go${GO_TOOLCHAIN_VERSION} "*) ;;
+            *)
+              echo "Unexpected golangci-lint version or Go toolchain: ${lint_ver}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Verify golangci-lint config
+        run: golangci-lint config verify
+
+      - name: Run golangci-lint
+        run: golangci-lint run ./...
