@@ -19,6 +19,9 @@ import (
 // drainTimeout は停止時に処理中の HTTP 要求を待つ上限（D07）。
 const drainTimeout = 10 * time.Second
 
+// maxConnections は同時に受け付ける HTTP 接続数の上限（REQ-0002 D02）。
+const maxConnections = 64
+
 // serve は起動設定・定義検証→待受占有→DB open・running 回収→worker と HTTP 開始の順に組み立て、
 // 停止要求またはワーカー障害まで稼働する。戻り値は終了コード。
 //
@@ -157,7 +160,9 @@ func assemble(logger *slog.Logger, cfg config.Config, defs *jobdef.Set, ln *reta
 
 // run は HTTP の受付を開始する。ワーカーは assemble で開始済み。
 func (s *service) run() {
-	go func() { s.serveDone <- s.server.Serve(s.listener) }()
+	// retainedListener が内側の TCPListener の期限を設定できるよう、上限は外側に重ねる。
+	ln := newLimitedListener(s.listener, maxConnections)
+	go func() { s.serveDone <- s.server.Serve(ln) }()
 }
 
 // wait は停止要求・ワーカー終了・受付異常のいずれかを待ち、停止処理を行って終了コードを返す。

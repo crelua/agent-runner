@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/crelua/agent-runner/internal/httpapi"
 	"github.com/crelua/agent-runner/internal/jobdef"
@@ -147,4 +150,102 @@ func assertFaultLogged(t *testing.T, text string) {
 	if !fault || !stopped {
 		t.Fatalf("障害停止のログがない:\n%s", text)
 	}
+}
+
+func TestServiceKeepsPortUntilListenerRelease(t *testing.T) {
+	tests := []struct {
+		name string
+		stop func(*http.Server, context.Context) error
+	}{
+		{name: "Shutdown", stop: (*http.Server).Shutdown},
+		{name: "Close", stop: func(server *http.Server, _ context.Context) error {
+			return server.Close()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln := newTestListener(t)
+			addr := ln.Addr().String()
+			serving := make(chan struct{})
+			svc := &service{
+				listener: ln,
+				server: &http.Server{BaseContext: func(net.Listener) context.Context {
+					close(serving)
+					return t.Context()
+				}},
+				serveDone: make(chan error, 1),
+			}
+			svc.run()
+			// Serve で待受が登録された後に停止を始める。
+			awaitListenerResult(t, serving)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			stopped := make(chan error, 1)
+			go func() { stopped <- tt.stop(svc.server, ctx) }()
+			if err := awaitListenerResult(t, stopped); err != nil {
+				t.Fatalf("HTTP 停止: %v", err)
+			}
+			if err := awaitListenerResult(t, svc.serveDone); !errors.Is(err, http.ErrServerClosed) {
+				t.Fatalf("Serve = %v, want http.ErrServerClosed", err)
+			}
+
+			if other, err := net.Listen("tcp", addr); err == nil {
+				_ = other.Close()
+				t.Fatal("HTTP 停止後、release 前に再 bind できた")
+			}
+			if err := svc.listener.release(); err != nil {
+				t.Fatal(err)
+			}
+			other, err := net.Listen("tcp", addr)
+			if err != nil {
+				t.Fatalf("release 後に再 bind できない: %v", err)
+			}
+			t.Cleanup(func() { _ = other.Close() })
+		})
+	}
+}
+
+func TestShutdownDrainsActiveRequestWithFullConnectionLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		serverConn, clientConn := newTestPipe(t)
+		ln, accepts := newShutdownTestListener(t, serverConn)
+		entered := make(chan struct{})
+		finish := make(chan struct{})
+		release := sync.OnceFunc(func() { close(finish) })
+		t.Cleanup(release)
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			close(entered)
+			<-finish
+			w.WriteHeader(http.StatusNoContent)
+		})}
+		serveDone := make(chan error, 1)
+		go func() { serveDone <- server.Serve(ln) }()
+		sendShutdownTestRequest(t, clientConn)
+		awaitListenerResult(t, entered)
+
+		// ハンドラが接続を保持したまま Serve が次の Accept に入り、枠待ちすることを確認する。
+		synctest.Wait()
+		if got := len(accepts); got != 1 {
+			t.Fatalf("満杯時の内側 Accept 呼び出し数 = %d, want 1", got)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		shutdownDone := make(chan error, 1)
+		go func() { shutdownDone <- server.Shutdown(ctx) }()
+		if err := awaitListenerResult(t, serveDone); !errors.Is(err, http.ErrServerClosed) {
+			t.Fatalf("満杯での Shutdown 後の Serve = %v", err)
+		}
+		synctest.Wait()
+		select {
+		case err := <-shutdownDone:
+			t.Fatalf("実行中の要求を待たず Shutdown が終了: %v", err)
+		default:
+		}
+		release()
+		readShutdownTestResponse(t, clientConn)
+		if err := awaitListenerResult(t, shutdownDone); err != nil {
+			t.Fatalf("満杯での Shutdown = %v", err)
+		}
+	})
 }
