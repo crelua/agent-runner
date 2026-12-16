@@ -100,7 +100,8 @@ jobs:
           govulncheck_bin="${HOME}/.cache/agent-runner-tools/govulncheck/bin/govulncheck"
           echo "${HOME}/.cache/agent-runner-tools/govulncheck/bin" >> "${GITHUB_PATH}"
 
-          bin_ver="$(go version -m "${govulncheck_bin}" | head -n 1)"
+          bin_meta="$(go version -m "${govulncheck_bin}")"
+          bin_ver="${bin_meta%%$'\n'*}"
           echo "${bin_ver}"
           case "${bin_ver}" in
             *": go${GO_TOOLCHAIN_VERSION}") ;;
@@ -112,11 +113,11 @@ jobs:
 
           vuln_ver="$("${govulncheck_bin}" -version)"
           echo "${vuln_ver}"
-          if ! printf '%s\n' "${vuln_ver}" | grep -Fxq "Go: go${GO_TOOLCHAIN_VERSION}"; then
+          if ! grep -Fx -- "Go: go${GO_TOOLCHAIN_VERSION}" >/dev/null <<< "${vuln_ver}"; then
             echo "Unexpected Go version reported by govulncheck -version (expected Go: go${GO_TOOLCHAIN_VERSION})" >&2
             exit 1
           fi
-          if ! printf '%s\n' "${vuln_ver}" | grep -Fxq "Scanner: govulncheck@${GOVULNCHECK_VERSION}"; then
+          if ! grep -Fx -- "Scanner: govulncheck@${GOVULNCHECK_VERSION}" >/dev/null <<< "${vuln_ver}"; then
             echo "Unexpected scanner version reported by govulncheck -version (expected Scanner: govulncheck@${GOVULNCHECK_VERSION})" >&2
             exit 1
           fi
