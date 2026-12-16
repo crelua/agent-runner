@@ -45,7 +45,8 @@ func (s *Set) Lookup(jobType string) (*Definition, bool) {
 // Definition は検証済みの1種別のジョブ定義を保持する。読込後は変更しない。
 type Definition struct {
 	jobType string
-	// configuredExecutable は定義に記載された固定実行ファイルのパス（簡約しない）。実行前の再解決に使う。
+	// configuredExecutable は定義に記載された固定実行ファイルのパス（簡約しない）。
+	// 実行前の再解決と、子の起動に使う起動名（Invocation.Executable）に使う。
 	configuredExecutable string
 	// executable は読込時に configuredExecutable を実体へ解決した絶対パス。
 	executable string
@@ -65,6 +66,7 @@ type Definition struct {
 func (d *Definition) Type() string { return d.jobType }
 
 // Executable は読込時に実体へ解決した固定実行ファイルの絶対パスを返す。
+// 子の起動には実体のパスではなく、記載パスを保持する Invocation.Executable を使う。
 func (d *Definition) Executable() string { return d.executable }
 
 // BaseDir は読込時に実体へ正規化した基底ディレクトリの絶対パスを返す。
@@ -77,7 +79,8 @@ func (d *Definition) EnvAllow() []string { return slices.Clone(d.envAllow) }
 func (d *Definition) Timeout() time.Duration { return d.timeout }
 
 // Digest は正規化した当該ジョブ定義だけの SHA-256 を16進文字列で返す。
-// 固定実行ファイルと基底ディレクトリは実体へ解決したパスで計算する。
+// 固定実行ファイルは記載パス（起動名）と実体へ解決したパスの両方、基底ディレクトリは
+// 実体へ解決したパスで計算する。同じ実体へ向く別名への変更も、起動名が変わるため識別する。
 // 他の定義の追加・変更では変化しない。
 func (d *Definition) Digest() string { return d.digest }
 

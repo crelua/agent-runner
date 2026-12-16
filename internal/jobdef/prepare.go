@@ -1,6 +1,7 @@
 package jobdef
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,7 +10,10 @@ import (
 
 // Invocation は検証済みの入力から展開した子プロセスの起動情報を表す。
 type Invocation struct {
-	// Executable はシェルを経由せず直接起動する固定実行ファイルの絶対パス。
+	// Executable はシェルを経由せず直接起動する固定実行ファイルのパス。定義に記載されたパスを
+	// 簡約せずにそのまま返す（シンボリックリンクなら記載したリンク名）。子の argv[0] には
+	// この値をそのまま使い、運用者が記載パスで直接起動した場合と同じ起動名・動作にする。
+	// 実体は Prepare が呼び出しごとに読込時の実体・実行可否と照合済みである。
 	Executable string
 	// Args は argv[0] を除く引数配列。各要素はそのまま1つの argv 要素になる。
 	Args []string
@@ -53,7 +57,7 @@ func (d *Definition) Prepare(params map[string]string, workDir string) (Invocati
 	}
 
 	inv := Invocation{
-		Executable: d.executable,
+		Executable: d.configuredExecutable,
 		Args:       d.expandArgs(params),
 		Dir:        dir,
 		WorkDir:    rel,
@@ -114,7 +118,8 @@ func (t *template) expand(params map[string]string) string {
 // その配下であることを要素単位で確認する。入力は簡約せずに基底へ連結して解決するため、
 // シンボリックリンクの後の ".." はリンク先の親を指し、途中の要素が存在しない・ディレクトリで
 // ない入力は拒否される。文字列の前方一致では兄弟（例: base と base2）を誤って許可するため
-// 使わない。返す相対パスはシンボリックリンクと ".." を含まない。
+// 使わない。返す相対パスはシンボリックリンクと ".." を含まず、返す dir は基底の表記に
+// 相対パスを連結したもので、解決した実体と同一であることを確認済みである。
 func resolveWorkDir(baseDir, workDir string) (rel, dir string, ok bool) {
 	if workDir == "" {
 		workDir = "."
@@ -129,9 +134,46 @@ func resolveWorkDir(baseDir, workDir string) (rel, dir string, ok bool) {
 		return "", "", false
 	}
 
-	rel, err = filepath.Rel(baseDir, resolved)
-	if err != nil || !filepath.IsLocal(rel) {
+	rel, ok = relativeToBase(baseDir, resolved)
+	if !ok {
 		return "", "", false
 	}
-	return rel, resolved, true
+	// 保存する相対値が、基底から辿って解決した実体と同じディレクトリを指すことを確認する。
+	dir = filepath.Join(baseDir, rel)
+	got, err := os.Stat(dir)
+	if err != nil || !os.SameFile(info, got) {
+		return "", "", false
+	}
+	return rel, dir, true
+}
+
+// relativeToBase は、シンボリックリンクを含まない絶対パス resolved が基底自身またはその配下を
+// 指す場合に、基底からの相対パスを返す。まず文字列として基底の配下かを要素単位で判定する。
+// 該当しない場合は resolved の祖先を順に辿り、ファイルシステムが基底と同一の実体
+// （os.SameFile）と扱う祖先を探す。大文字小文字を区別しないボリュームで、リンク先の表記が
+// 基底と大文字小文字だけ異なる場合も、同じ実体であれば基底内として受理するためである。
+// 大文字小文字を区別するボリュームでは表記の異なる祖先は別の実体となるため、受理しない。
+func relativeToBase(baseDir, resolved string) (string, bool) {
+	if rel, err := filepath.Rel(baseDir, resolved); err == nil && filepath.IsLocal(rel) {
+		return rel, true
+	}
+	base, err := os.Stat(baseDir)
+	if err != nil {
+		return "", false
+	}
+
+	var below []string
+	for current := resolved; ; {
+		if info, err := os.Stat(current); err == nil && os.SameFile(base, info) {
+			slices.Reverse(below)
+			rel := filepath.Join(append([]string{"."}, below...)...)
+			return rel, filepath.IsLocal(rel)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", false
+		}
+		below = append(below, filepath.Base(current))
+		current = parent
+	}
 }

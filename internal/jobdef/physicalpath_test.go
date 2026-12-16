@@ -159,9 +159,11 @@ func TestParseResolvesConfiguredPathsPhysically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("実体へ解決した定義で起動情報を作れない: %v", err)
 	}
-	if inv.Executable != f.executable || inv.Dir != filepath.Join(f.baseDir, "nested", "deep") {
-		t.Errorf("起動情報が記載パスの実体と一致しない: %q, %q", inv.Executable, inv.Dir)
+	// 起動名は記載パスのまま渡し、その実体が読込時の実体と同一であることを確認する。
+	if inv.Executable != configuredExe || inv.Dir != filepath.Join(f.baseDir, "nested", "deep") {
+		t.Errorf("起動情報が記載パスまたはその実体と一致しない: %q, %q", inv.Executable, inv.Dir)
 	}
+	assertSameEntity(t, inv.Executable, f.executable)
 }
 
 func TestParseRejectsConfiguredPathsUnresolvableBeforeSimplification(t *testing.T) {

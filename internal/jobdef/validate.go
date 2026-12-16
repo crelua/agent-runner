@@ -265,25 +265,28 @@ func isForbiddenEnv(name string) bool {
 
 // digestInput はダイジェスト計算用の正規化表現。encoding/json は map のキーを整列して出力するため、
 // 定義ファイルのキー順・空白に依存しない。stdinTemplate の有無と自由文字列（null）を区別する。
+// Executable は記載パス（子の起動名）、ResolvedExecutable はその実体のパス。
 type digestInput struct {
-	Executable     string              `json:"executable"`
-	BaseDir        string              `json:"baseDir"`
-	Args           []string            `json:"args"`
-	StdinTemplate  *string             `json:"stdinTemplate"`
-	Parameters     map[string][]string `json:"parameters"`
-	EnvAllow       []string            `json:"envAllow"`
-	TimeoutSeconds int                 `json:"timeoutSeconds"`
+	Executable         string              `json:"executable"`
+	ResolvedExecutable string              `json:"resolvedExecutable"`
+	BaseDir            string              `json:"baseDir"`
+	Args               []string            `json:"args"`
+	StdinTemplate      *string             `json:"stdinTemplate"`
+	Parameters         map[string][]string `json:"parameters"`
+	EnvAllow           []string            `json:"envAllow"`
+	TimeoutSeconds     int                 `json:"timeoutSeconds"`
 }
 
-func computeDigest(executable, baseDir string, raw rawJob) string {
+func computeDigest(resolvedExecutable, baseDir string, raw rawJob) string {
 	data, err := json.Marshal(digestInput{
-		Executable:     executable,
-		BaseDir:        baseDir,
-		Args:           raw.args,
-		StdinTemplate:  raw.stdinTemplate,
-		Parameters:     raw.parameters,
-		EnvAllow:       raw.envAllow,
-		TimeoutSeconds: raw.timeoutSeconds,
+		Executable:         raw.executable,
+		ResolvedExecutable: resolvedExecutable,
+		BaseDir:            baseDir,
+		Args:               raw.args,
+		StdinTemplate:      raw.stdinTemplate,
+		Parameters:         raw.parameters,
+		EnvAllow:           raw.envAllow,
+		TimeoutSeconds:     raw.timeoutSeconds,
 	})
 	if err != nil {
 		// 文字列・整数・それらの配列と map だけで構成されるため、失敗は起こりえない。

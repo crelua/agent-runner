@@ -160,3 +160,24 @@ func osCanExecute(t *testing.T, path string) bool {
 		return false
 	}
 }
+
+// writeNamePrinter は、起動に使われたパスの末尾要素（$0）だけを出力する無害なスクリプトを作成する。
+// シンボリックリンク経由で起動すると、リンク先ではなく起動したリンクの名前を出力する。
+func writeNamePrinter(t *testing.T, path string) {
+	t.Helper()
+
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s' \"${0##*/}\"\n"), 0o700); err != nil {
+		t.Fatal("起動名を出力する一時実行ファイルを作成できない")
+	}
+}
+
+// launchName は path を OS に直接起動させ、出力された起動名を返す。
+func launchName(t *testing.T, path string) string {
+	t.Helper()
+
+	out, err := exec.Command(path).Output()
+	if err != nil {
+		t.Fatalf("起動名を出力する実行ファイルを起動できない: %v", err)
+	}
+	return string(out)
+}
