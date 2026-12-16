@@ -24,7 +24,7 @@
 
 - 共通コーディング規約に加え、Go 固有の技術別規約として `docs/go-coding-guidelines.md` を採用する。コメント言語（日本語統一）、構造化、テスト粒度などの明示事項は同規約に従う。
 - 外部参照として [Google Go Style Guide](https://google.github.io/styleguide/go/) の Guide・Decisions を基礎とし、Best Practices および [Uber Go Style Guide](https://github.com/uber-go/guide/blob/master/style.md) を推奨事項として参照する。確定した設計・安全性制約および `docs/go-coding-guidelines.md` を外部ガイドより優先し、矛盾は報告する。
-- Go コードを含む実装では、リポジトリルートで §3.2 に定める必須検証（通常ビルド、配布ビルド、`-race` テスト、`golangci-lint config verify`、`golangci-lint run ./...`）を実行する。既存の計画上の検証（`.github/workflows/plan-validator.yml` 等）も維持する。ツールのバージョン・実行環境・コマンド・結果を報告し、未実行や失敗を PASS としない。
+- Go コードを含む実装では、リポジトリルートで §3.2 に定めるローカル必須検証（対象確認、通常ビルド、配布ビルド、`-race` テスト、`golangci-lint config verify`、`golangci-lint run ./...`）を実行する。`govulncheck ./...` はローカル必須検証には含めず、CI 自動実行（§3.2・§5 参照）とする。既存の計画上の検証（`.github/workflows/plan-validator.yml` 等）も維持する。ツールのバージョン・実行環境・コマンド・結果を報告し、未実行や失敗を PASS としない。
 - 設定はルートの `.golangci.yml` を使用する（`golangci-lint` v2 形式）。`gocognit` は可読性・保守性向上を目的とし、数値を下げるためだけの無意味な分割・抽象化を禁止する。正当な制約により例外が必要な場合のみ、理由付きの対象箇所限定 `//nolint:gocognit` をレビュー承認のうえ許容する。
 
 ### 3.2 固定ツールチェーン・検証環境・CI
@@ -37,12 +37,17 @@
 | `go` ディレクティブ | `go 1.26.0` | `go.mod`（純 Go SQLite ドライバ `modernc.org/sqlite` の要件に対応） |
 | 基準 Go ツールチェーン | `go1.27.5`（`1.27.5`） | ローカル・CI 共通（`go.mod` の `toolchain go1.27.5` と一致させる） |
 | `golangci-lint` | `v2.16.0`（Go `1.27.5` でビルド） | モジュールの `go` ディレクティブ以上の Go でビルドされたバイナリが必要 |
+| `govulncheck` | `v1.11.0`（Go `1.27.5` でビルド） | `golang.org/x/vuln/cmd/govulncheck@v1.11.0`（CI 自動実行・ローカル必須検証非包含、§5 参照） |
 | Go 用 CI | `.github/workflows/go.yml` | Linux ホステッド（`ubuntu-latest`）、`permissions: contents: read`、実データ・トークン不要 |
+| セキュリティ CI | `.github/workflows/security.yml` | Linux ホステッド（`ubuntu-latest`）、`permissions: contents: read`、Secrets 不使用、PR/push Go 関連パス＋週次 `schedule`＋`workflow_dispatch` |
 | 既存計画検証 CI | `.github/workflows/plan-validator.yml` | 既存条件を維持し、変更・緩和しない |
 
 - **同一条件の `golangci-lint` 導入手順（ローカル・CI 共通）**:
   - 基準ツールチェーン Go `1.27.5` を用いて `GOTOOLCHAIN=go1.27.5 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0`（必要に応じて `GOBIN` を指定）でビルドする。
   - 導入後に `golangci-lint --version` で `version 2.16.0` かつ `built with go1.27.5` であることを確認する。
+- **同一条件の `govulncheck` 導入・確認手順（CI 自動実行・参照用）**:
+  - 基準ツールチェーン Go `1.27.5` を用いて `GOTOOLCHAIN=go1.27.5 go install golang.org/x/vuln/cmd/govulncheck@v1.11.0`（必要に応じて `GOBIN` を指定。CI では `GOTOOLCHAIN=local` で固定 Go `1.27.5` を使用）でビルドする。
+  - 導入後に `govulncheck -version`（`Go: go1.27.5` および `Scanner: govulncheck@v1.11.0`）および `go version -m <govulncheckバイナリ>`（バイナリのビルド Go バージョンが `go1.27.5` であること）を確認する。
 - **必須検証コマンド（リポジトリルートで実行）**:
   1. 検査対象パッケージ確認: `go list ./...`（実パッケージが存在することを確認し、対象なしによる偽合格を避ける）
   2. 通常ビルド: `go build ./...`
@@ -50,8 +55,20 @@
   4. テストおよび競合検出: `go test -race ./...`（`-race` は対応するネイティブ環境で実行し、配布ビルドの `CGO_ENABLED=0` と分離する）
   5. lint 設定検証: `golangci-lint config verify`（外部ホストからスキーマを取得するため、スキーマ取得および依存モジュール取得が可能な環境で実行する）
   6. 静的解析: `golangci-lint run ./...`
+  - `govulncheck ./...` は上記ローカル必須検証コマンドには含めず、`.github/workflows/security.yml` による CI 自動実行（§5 参照）とする（`vuln.go.dev` へ到達できない隔離実行環境で通常開発の必須検証が詰まるのを防ぐため）。
+- **`.github/workflows/security.yml` のマージ条件（手続き上の運用ゲート）と外部 DB 起因検出時の運用**:
+  - **適用範囲**: `security.yml` の成功（既知脆弱性ゼロ）をマージ条件とする対象は、`security.yml` の `paths` フィルタ（`**/*.go`、`go.mod`、`go.sum`、`cmd/**`、`internal/**`、`.github/workflows/security.yml`）に該当してワークフローが起動する PR（Go 関連パスまたは `.github/workflows/security.yml` を変更するタスク PR、およびそれらを含む統合 PR）に限定する。文書のみの変更 PR（例：`docs/` のみ変更 PR 等）のように `security.yml` が起動しない PR は対象外とし、`workflow_dispatch` の強制は行わず通常の並列マージを妨げない。
+  - **強制手段**: 本リポジトリは GitHub のブランチ保護・必須ステータスチェック・ルールセット設定を利用しない（リポジトリ設定変更は対象外）ため、GitHub 側設定ではなく、マージ実行者（呼び出し元・人間）が該当 PR の `security.yml` 成功を確認する手続き上のマージ条件（運用ゲート）として運用する。
+  - **外部 vuln DB 更新起因の検出時運用**: コード変更と無関係な外部 vuln DB（`vuln.go.dev`）更新起因で既知脆弱性が検出された場合は、無断で検査条件やチェック設定を緩和・除外したり、`go.mod` の `toolchain` や依存モジュールを更新したりせず、検出詳細（脆弱性 ID・対象パッケージ／標準ライブラリ・影響範囲・CI 実行結果 URL 等）を記録して人間判断（Go toolchain／依存更新、またはリスク受容判断）へ `ESCALATE` し、承認を経て解消する。
+- **Go toolchain 更新手順（同期更新）**:
+  - 基準 Go toolchain を更新する場合は、以下の対象を同一変更で同期して更新する。
+    1. `go.mod` の `toolchain`（および必要に応じ `go` ディレクティブ）
+    2. `.github/workflows/go.yml` の `GO_TOOLCHAIN_VERSION`
+    3. `.github/workflows/security.yml` の `GO_TOOLCHAIN_VERSION`
+    4. `.agents/project.md` §3.2 の固定ツールチェーン表および各ツール導入・確認手順内の Go バージョン表記
+    5. `golangci-lint` および `govulncheck` のキャッシュキー（両ワークフローともキャッシュキーに `GO_TOOLCHAIN_VERSION` を含めており、更新により新 Go 版で再ビルド・バージョン検証されること。必要に応じてツールバージョン自体も更新・検証する）
 - **運用制約・記録事項**:
-  - 共有 CI（`.github/workflows/go.yml`、`.github/workflows/plan-validator.yml`）および `.golangci.yml` の規則を緩和しない。
+  - 共有 CI（`.github/workflows/go.yml`、`.github/workflows/plan-validator.yml`、`.github/workflows/security.yml`）および `.golangci.yml` の規則を緩和しない。
   - 検証報告には、使用した `go version`、`golangci-lint --version`、実行環境（OS/アーキテクチャ）、コマンド、結果および CI 実行結果への参照を記録し、ローカルと CI の乖離を識別可能にする。
   - `govulncheck ./...`、`gosec ./...` 等の定期セキュリティ監査は §5 に従う。
 
@@ -67,7 +84,7 @@
 - **基本信頼境界**: 単一ローカルユーザー権限・`127.0.0.1` 閉域受付を前提とする。同一ユーザーによるホスト／プロセス／OS 標準基盤の侵害・差し替えは信頼境界外とする。
 - **通常開発の防御対象**: 宣言された信頼境界内の `TL2`〜`TL5` 構造ルートゼロ（`docs/coding-guidelines.md` §6.2 準拠）。特に許可リスト外の任意コマンド実行・シェル展開（`TL4`）および秘密情報露出（`TL3`）を構造で遮断する。
 - **リスク受容台帳**: `docs/security-risk-register.md`
-- **セキュリティ監査ツール（Go）**: `govulncheck ./...`、`gosec ./...`（導入後）、`go test -race ./...`、外部入力境界の `go test -fuzz`
+- **セキュリティ監査ツール（Go）**: `govulncheck ./...`（`.github/workflows/security.yml` で PR/push Go 関連パス・週次 `schedule`・`workflow_dispatch` にて自動実行。`paths` フィルタ該当起動 PR に対する手続き上のマージ条件および外部 DB 起因検出時の `ESCALATE` 運用は §3.2 に従う）、`gosec ./...`（導入後）、`go test -race ./...`、外部入力境界の `go test -fuzz`
 - 認証情報（ローカル API トークン、GitHub 認証情報等）を AI への入力、子プロセス環境変数（Allowlist 外）、リポジトリ、ログへ露出させない。
 - 成果物は共通規約に従い Issue・PR に記録する。外部エビデンスの保存先・保持は第6節に従う。
 
