@@ -152,6 +152,60 @@ func assertFaultLogged(t *testing.T, text string) {
 	}
 }
 
+func TestServiceKeepsPortUntilListenerRelease(t *testing.T) {
+	tests := []struct {
+		name string
+		stop func(*http.Server, context.Context) error
+	}{
+		{name: "Shutdown", stop: (*http.Server).Shutdown},
+		{name: "Close", stop: func(server *http.Server, _ context.Context) error {
+			return server.Close()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln := newTestListener(t)
+			addr := ln.Addr().String()
+			serving := make(chan struct{})
+			svc := &service{
+				listener: ln,
+				server: &http.Server{BaseContext: func(net.Listener) context.Context {
+					close(serving)
+					return t.Context()
+				}},
+				serveDone: make(chan error, 1),
+			}
+			svc.run()
+			// Serve で待受が登録された後に停止を始める。
+			awaitListenerResult(t, serving)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			stopped := make(chan error, 1)
+			go func() { stopped <- tt.stop(svc.server, ctx) }()
+			if err := awaitListenerResult(t, stopped); err != nil {
+				t.Fatalf("HTTP 停止: %v", err)
+			}
+			if err := awaitListenerResult(t, svc.serveDone); !errors.Is(err, http.ErrServerClosed) {
+				t.Fatalf("Serve = %v, want http.ErrServerClosed", err)
+			}
+
+			if other, err := net.Listen("tcp", addr); err == nil {
+				_ = other.Close()
+				t.Fatal("HTTP 停止後、release 前に再 bind できた")
+			}
+			if err := svc.listener.release(); err != nil {
+				t.Fatal(err)
+			}
+			other, err := net.Listen("tcp", addr)
+			if err != nil {
+				t.Fatalf("release 後に再 bind できない: %v", err)
+			}
+			t.Cleanup(func() { _ = other.Close() })
+		})
+	}
+}
+
 func TestShutdownDrainsActiveRequestWithFullConnectionLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		serverConn, clientConn := newTestPipe(t)
