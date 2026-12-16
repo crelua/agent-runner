@@ -287,7 +287,11 @@ func (i *instance) awaitReady(t *testing.T) {
 			t.Fatalf("serve が起動前に終了した: code %d\n%s", i.code, i.stderr.String())
 		default:
 		}
-		if status, _ := i.request(t, http.MethodGet, "/healthz", "", nil); status == http.StatusOK {
+		// 起動確認の接続が後続テストの接続枠を占有しないようにする。
+		status, _ := i.request(t, http.MethodGet, "/healthz", "", func(r *http.Request) {
+			r.Close = true
+		})
+		if status == http.StatusOK {
 			return
 		}
 		if time.Now().After(deadline) {

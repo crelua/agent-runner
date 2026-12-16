@@ -64,3 +64,87 @@ func (l *retainedListener) release() error {
 	})
 	return l.closeErr
 }
+
+// limitedListener は枠を確保してから内側の Accept を呼ぶ。満杯時の接続は OS の待受キューに留まる。
+type limitedListener struct {
+	net.Listener
+	slots    chan struct{}
+	done     chan struct{}
+	once     sync.Once
+	closeErr error
+}
+
+func newLimitedListener(ln net.Listener, limit int) *limitedListener {
+	if limit <= 0 {
+		panic("接続数上限は正の整数でなければならない")
+	}
+	return &limitedListener{
+		Listener: ln,
+		slots:    make(chan struct{}, limit),
+		done:     make(chan struct{}),
+	}
+}
+
+// Accept は受付に失敗した場合に枠を返す。受付に成功した場合は接続に枠の所有権を渡す。
+func (l *limitedListener) Accept() (net.Conn, error) {
+	select {
+	case l.slots <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+	// 枠の取得と停止通知が同時に可能な場合でも、停止後に内側の Accept を始めない。
+	if l.isClosed() {
+		<-l.slots
+		return nil, net.ErrClosed
+	}
+
+	conn, err := l.Listener.Accept()
+	if l.isClosed() {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		<-l.slots
+		return nil, net.ErrClosed
+	}
+	if err != nil {
+		<-l.slots
+		return nil, err
+	}
+	return &limitedConn{Conn: conn, slots: l.slots}, nil
+}
+
+func (l *limitedListener) isClosed() bool {
+	select {
+	case <-l.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// Close は枠待ちを解除してから内側の待受を停止する。実ソケットの解放は retainedListener が管理する。
+func (l *limitedListener) Close() error {
+	l.once.Do(func() {
+		close(l.done)
+		l.closeErr = l.Listener.Close()
+	})
+	return l.closeErr
+}
+
+// limitedConn は実接続を閉じ終えてから枠を返す。
+// net.Conn のメソッドだけを提供するため、net/http は CloseWrite を使う半閉を行わない。
+type limitedConn struct {
+	net.Conn
+	slots    chan struct{}
+	once     sync.Once
+	closeErr error
+}
+
+// Close は複数回呼ばれても実接続のクローズと枠の返却を一度だけ行う。
+func (c *limitedConn) Close() error {
+	c.once.Do(func() {
+		c.closeErr = c.Conn.Close()
+		<-c.slots
+	})
+	return c.closeErr
+}

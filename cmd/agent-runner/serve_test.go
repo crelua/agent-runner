@@ -3,6 +3,9 @@
 package main_test
 
 import (
+	"bufio"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -49,6 +52,81 @@ func TestServeStopsGracefullyOnSignal(t *testing.T) {
 				t.Fatalf("再openしたジョブの状態 = %s", stored.State)
 			}
 		})
+	}
+}
+
+func TestServeCapsConnectionsAt64(t *testing.T) {
+	e := newEnv(t)
+	inst := start(t, e)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(e.port))
+
+	var first net.Conn
+	for range 64 {
+		conn := sendHealthRequest(t, addr)
+		readKeepAliveHealth(t, bufio.NewReader(conn))
+		if first == nil {
+			first = conn
+		}
+	}
+
+	// 64 本の応答を受信してから 65 本目を送り、同じ接続で枠返却後の応答を読む。
+	extra := sendHealthRequest(t, addr)
+	if err := extra.SetReadDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(extra)
+	if _, err := reader.Peek(1); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("65 本目の応答待ち = %v, want deadline exceeded", err)
+	}
+
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := extra.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	readKeepAliveHealth(t, reader)
+
+	if code := inst.signal(t, syscall.SIGTERM); code != 0 {
+		t.Fatalf("終了コード = %d\n%s", code, inst.stderr.String())
+	}
+	assertPortFree(t, e.port)
+}
+
+func sendHealthRequest(t *testing.T, addr string) net.Conn {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	if err := req.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func readKeepAliveHealth(t *testing.T, reader *bufio.Reader) {
+	t.Helper()
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || resp.Close || strings.TrimSpace(string(body)) != `{"status":"ok"}` {
+		t.Fatalf("GET /healthz = %d %s (close=%t)", resp.StatusCode, body, resp.Close)
 	}
 }
 
