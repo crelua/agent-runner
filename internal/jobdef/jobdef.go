@@ -2,7 +2,12 @@
 // HTTP 入力を固定実行ファイル・引数配列・標準入力・作業ディレクトリへ安全に展開する。
 //
 // 可変の値が引数配列へ入るのは、運用者が宣言した列挙値を要素丸ごと置換する場合に限る。
-// 自由文字列は標準入力テンプレートにだけ展開でき、シェルや再解釈を経由しない。
+// 自由文字列は標準入力テンプレートにだけ展開し、本パッケージはシェルを経由する起動情報を作らない。
+//
+// 本パッケージが検証するのは、プレースホルダの位置、列挙値・自由文字列の配置、可変引数の
+// 空値・オプション形の拒否といった定義の構造上の制約である。展開後の値を対象 CLI が
+// どう解釈するか（シェル・インタープリタへのコード渡しや応答ファイル指定などの再解釈先に
+// 当たらないか）は、定義を承認する運用者が確認する。
 package jobdef
 
 import (
@@ -39,11 +44,14 @@ func (s *Set) Lookup(jobType string) (*Definition, bool) {
 
 // Definition は検証済みの1種別のジョブ定義を保持する。読込後は変更しない。
 type Definition struct {
-	jobType    string
+	jobType string
+	// configuredExecutable は定義に記載された固定実行ファイルのパス（簡約しない）。実行前の再解決に使う。
+	configuredExecutable string
+	// executable は読込時に configuredExecutable を実体へ解決した絶対パス。
 	executable string
-	// configuredBaseDir は定義に記載された基底ディレクトリ（Clean 済み）。実行前の再解決に使う。
+	// configuredBaseDir は定義に記載された基底ディレクトリ（簡約しない）。実行前の再解決に使う。
 	configuredBaseDir string
-	// baseDir は読込時に実体へ正規化した基底ディレクトリ。
+	// baseDir は読込時に configuredBaseDir を実体へ解決した絶対パス。
 	baseDir    string
 	args       []argument
 	stdin      *template
@@ -56,7 +64,7 @@ type Definition struct {
 // Type は定義の種別名を返す。
 func (d *Definition) Type() string { return d.jobType }
 
-// Executable は起動する固定実行ファイルの絶対パスを返す。
+// Executable は読込時に実体へ解決した固定実行ファイルの絶対パスを返す。
 func (d *Definition) Executable() string { return d.executable }
 
 // BaseDir は読込時に実体へ正規化した基底ディレクトリの絶対パスを返す。
@@ -69,6 +77,7 @@ func (d *Definition) EnvAllow() []string { return slices.Clone(d.envAllow) }
 func (d *Definition) Timeout() time.Duration { return d.timeout }
 
 // Digest は正規化した当該ジョブ定義だけの SHA-256 を16進文字列で返す。
+// 固定実行ファイルと基底ディレクトリは実体へ解決したパスで計算する。
 // 他の定義の追加・変更では変化しない。
 func (d *Definition) Digest() string { return d.digest }
 

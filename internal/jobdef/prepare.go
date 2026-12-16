@@ -1,7 +1,6 @@
 package jobdef
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,7 +39,8 @@ func (d *Definition) Prepare(params map[string]string, workDir string) (Invocati
 	if !d.acceptsParams(params) {
 		return Invocation{}, ErrInvalidParams
 	}
-	if checkExecutable(d.executable) != nil {
+	executable, err := resolveExecutable(d.configuredExecutable)
+	if err != nil || executable != d.executable {
 		return Invocation{}, ErrDefinitionUnavailable
 	}
 	baseDir, err := resolveBaseDir(d.configuredBaseDir)
@@ -111,8 +111,10 @@ func (t *template) expand(params map[string]string) string {
 }
 
 // resolveWorkDir は基底相対の作業ディレクトリを実体へ解決し、解決後のパスが基底自身または
-// その配下であることを要素単位で確認する。文字列の前方一致では兄弟（例: base と base2）を
-// 誤って許可するため使わない。返す相対パスはシンボリックリンクと ".." を含まない。
+// その配下であることを要素単位で確認する。入力は簡約せずに基底へ連結して解決するため、
+// シンボリックリンクの後の ".." はリンク先の親を指し、途中の要素が存在しない・ディレクトリで
+// ない入力は拒否される。文字列の前方一致では兄弟（例: base と base2）を誤って許可するため
+// 使わない。返す相対パスはシンボリックリンクと ".." を含まない。
 func resolveWorkDir(baseDir, workDir string) (rel, dir string, ok bool) {
 	if workDir == "" {
 		workDir = "."
@@ -121,11 +123,8 @@ func resolveWorkDir(baseDir, workDir string) (rel, dir string, ok bool) {
 		return "", "", false
 	}
 
-	resolved, err := filepath.EvalSymlinks(filepath.Join(baseDir, workDir))
-	if err != nil {
-		return "", "", false
-	}
-	info, err := os.Stat(resolved)
+	// filepath.Join は連結時に ".." を字句上で簡約するため使わない。
+	resolved, info, err := resolveEntity(baseDir + string(filepath.Separator) + workDir)
 	if err != nil || !info.IsDir() {
 		return "", "", false
 	}

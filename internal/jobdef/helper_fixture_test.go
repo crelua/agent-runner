@@ -2,7 +2,10 @@ package jobdef_test
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -117,4 +120,43 @@ func unsetEnv(t *testing.T, key string) {
 // writeExecutable は内容を実行しない前提の実行権限付きファイルを作成する。
 func writeExecutable(path string) error {
 	return os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700)
+}
+
+// mustMkdirAll はテスト用の一時ディレクトリ配下にディレクトリを作成する。
+func mustMkdirAll(t *testing.T, dir string) {
+	t.Helper()
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal("一時ディレクトリを作成できない")
+	}
+}
+
+// mustWriteFile は内容を実行しない前提の通常ファイルを指定権限で作成する。
+func mustWriteFile(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
+		t.Fatal("一時ファイルを作成できない")
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal("一時ファイルの権限を変更できない")
+	}
+}
+
+// osCanExecute はテストを実行しているユーザーが path を実際に起動できるかを、
+// OS に起動させた結果で判定する。製品コードの判定手段（exec.LookPath）とは独立した期待値の根拠とする。
+// path は "exit 0" だけのスクリプトであることを前提とし、権限拒否以外の起動失敗はテストの前提崩れとする。
+func osCanExecute(t *testing.T, path string) bool {
+	t.Helper()
+
+	err := exec.Command(path).Run()
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, fs.ErrPermission):
+		return false
+	default:
+		t.Fatalf("権限判定の根拠とする起動結果が想定外: %v", err)
+		return false
+	}
 }

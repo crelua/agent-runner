@@ -9,7 +9,9 @@ import (
 	"github.com/crelua/agent-runner/internal/jobdef"
 )
 
-func TestParseRejectsReinterpretableArgs(t *testing.T) {
+// 本テストは定義の構造上の制約（プレースホルダの位置・参照先、列挙値の形式）を確認する。
+// 展開後の値を対象 CLI がどう解釈するかは、定義を承認する運用者が確認する範囲であり対象外。
+func TestParseRejectsPlaceholderStructureViolations(t *testing.T) {
 	f := newFixture(t)
 	tests := []struct {
 		name string
@@ -58,7 +60,7 @@ func TestParseRejectsReinterpretableArgs(t *testing.T) {
 			set, err := jobdef.Parse(encode(t, map[string]any{"job": job}))
 
 			if !errors.Is(err, jobdef.ErrInvalidDefinition) {
-				t.Fatalf("再解釈可能な定義が拒否されなかった: %v", err)
+				t.Fatalf("プレースホルダ・パラメータの構造制約に違反する定義が拒否されなかった: %v", err)
 			}
 			if set != nil {
 				t.Error("拒否時に定義集合が返った")

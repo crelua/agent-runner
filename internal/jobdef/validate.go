@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -50,13 +52,18 @@ type template struct {
 }
 
 func buildDefinition(jobType string, raw rawJob) (*Definition, error) {
-	executable := filepath.Clean(raw.executable)
-	if !isAbsPath(raw.executable) || checkExecutable(executable) != nil {
+	if !isAbsPath(raw.executable) {
 		return nil, fieldError(jobType, fieldExecutable, "既存の実行可能な通常ファイルの絶対パスでない")
 	}
-	configuredBaseDir := filepath.Clean(raw.baseDir)
-	baseDir, err := resolveBaseDir(configuredBaseDir)
-	if !isAbsPath(raw.baseDir) || err != nil {
+	executable, err := resolveExecutable(raw.executable)
+	if err != nil {
+		return nil, fieldError(jobType, fieldExecutable, "既存の実行可能な通常ファイルの絶対パスでない")
+	}
+	if !isAbsPath(raw.baseDir) {
+		return nil, fieldError(jobType, fieldBaseDir, "既存ディレクトリの絶対パスでない")
+	}
+	baseDir, err := resolveBaseDir(raw.baseDir)
+	if err != nil {
 		return nil, fieldError(jobType, fieldBaseDir, "既存ディレクトリの絶対パスでない")
 	}
 
@@ -84,16 +91,17 @@ func buildDefinition(jobType string, raw rawJob) (*Definition, error) {
 	}
 
 	return &Definition{
-		jobType:           jobType,
-		executable:        executable,
-		configuredBaseDir: configuredBaseDir,
-		baseDir:           baseDir,
-		args:              args,
-		stdin:             stdin,
-		parameters:        params,
-		envAllow:          slices.Clone(raw.envAllow),
-		timeout:           time.Duration(raw.timeoutSeconds) * time.Second,
-		digest:            computeDigest(executable, configuredBaseDir, raw),
+		jobType:              jobType,
+		configuredExecutable: raw.executable,
+		executable:           executable,
+		configuredBaseDir:    raw.baseDir,
+		baseDir:              baseDir,
+		args:                 args,
+		stdin:                stdin,
+		parameters:           params,
+		envAllow:             slices.Clone(raw.envAllow),
+		timeout:              time.Duration(raw.timeoutSeconds) * time.Second,
+		digest:               computeDigest(executable, baseDir, raw),
 	}, nil
 }
 
@@ -101,23 +109,44 @@ func isAbsPath(path string) bool {
 	return !strings.ContainsRune(path, 0) && filepath.IsAbs(path)
 }
 
-// checkExecutable は固定実行ファイルが実行権限を持つ通常ファイルとして実在することを確認する。
+// resolveEntity は path を字句上の簡約（filepath.Clean・filepath.Join）を経ずに解決し、
+// OS がそのパスで参照する実体の絶対パスを返す。".." は直前の要素の実体（リンク先）に対して
+// 適用されるため、字句上の親とは異なり得る。途中の要素が存在しない・ディレクトリでない場合は
+// 失敗する。解決したパスが、OS が元のパスで参照する実体と同一であることも確認する。
 // 返すエラーは OS エラーの内容を含めない。
-func checkExecutable(path string) error {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		return errors.New("実行可能な通常ファイルでない")
+func resolveEntity(path string) (string, fs.FileInfo, error) {
+	want, err := os.Stat(path)
+	if err != nil {
+		return "", nil, errors.New("実体を解決できない")
 	}
-	return nil
-}
-
-// resolveBaseDir は基底ディレクトリをシンボリックリンク解決済みの実体へ正規化する。
-func resolveBaseDir(path string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "", errors.New("ディレクトリを解決できない")
+		return "", nil, errors.New("実体を解決できない")
 	}
-	info, err := os.Stat(resolved)
+	got, err := os.Stat(resolved)
+	if err != nil || !os.SameFile(want, got) {
+		return "", nil, errors.New("解決した実体が一致しない")
+	}
+	return resolved, got, nil
+}
+
+// resolveExecutable は固定実行ファイルを実体へ解決し、通常ファイルであって runner の
+// 実行ユーザーが実行できることを確認する。実行可否はモードビットではなく exec.LookPath
+// （Unix では実効ユーザーでの実行アクセス判定）で判定する。
+func resolveExecutable(path string) (string, error) {
+	resolved, info, err := resolveEntity(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("通常ファイルでない")
+	}
+	if _, err := exec.LookPath(resolved); err != nil {
+		return "", errors.New("実行できない")
+	}
+	return resolved, nil
+}
+
+// resolveBaseDir は基底ディレクトリを実体へ解決し、ディレクトリであることを確認する。
+func resolveBaseDir(path string) (string, error) {
+	resolved, info, err := resolveEntity(path)
 	if err != nil || !info.IsDir() {
 		return "", errors.New("ディレクトリでない")
 	}
@@ -146,7 +175,7 @@ func buildParameters(raw map[string][]string) (map[string]parameter, error) {
 }
 
 // buildArgs は引数配列を検証する。可変の要素は列挙パラメータの単一プレースホルダに限り、
-// その許可値はすべて空でなく先頭が '-' でないことを要求する（オプションとしての再解釈を防ぐ）。
+// その許可値はすべて空でなく先頭が '-' でないことを要求する（可変引数がオプションとして解釈される形を拒否する）。
 func buildArgs(raw []string, params map[string]parameter) ([]argument, error) {
 	args := make([]argument, len(raw))
 	for i, arg := range raw {
