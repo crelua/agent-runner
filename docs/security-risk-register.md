@@ -8,7 +8,8 @@
 
 | リスクID | 状態 | 対象・領域 | 想定TL | 判断区分 | 前提条件・受容理由 | 再評価トリガー | 関連指摘ID | 承認者・承認日 |
 |---|---|---|---|---|---|---|---|---|
-| （現在、登録済みの受容リスクはありません） | — | — | — | — | — | — | — | — |
+| `REQ-0001-RISK-01` | 有効 | runner 強制終了後の孤児プロセス残留 | `TL2` | 運用上の受容（Phase 1） | `SIGKILL` 等による runner の強制終了後、子孫プロセスが残留し、再起動後のジョブと並行して動く可能性がある。再起動時は DB 上の `running` を `failed` に回収する。PID 追跡や `ps` 照合による強制停止機構の実装は見送り、手動で再投入する前に OS 上の残留と外部副作用を確認する。 | プロセス木全体の停止保証が必要になったとき | [#2 R-05（異常終了時の A3）](https://github.com/crelua/agent-runner/issues/2#6-技術的な選択肢制約リスク) | `tasazuma` / `2026-12-16`（[#3 §2 J-04](https://github.com/crelua/agent-runner/issues/3#2-特記事項)、[確定コメント](https://github.com/crelua/agent-runner/issues/3#issuecomment-7756062887)） |
+| `REQ-0001-RISK-02` | 有効 | 別ポートからの同一 SQLite DB の同時利用 | `TL2` | 運用上の受容（Phase 1） | 同一ポートは OS のバインドで拒否する。SQLite の `WAL`・`busy_timeout`・`_txlock=immediate` と接続数制限は DB の保護に用いる。別ポートで同じ DB を開くと直列性が崩れ、別インスタンスの `running` を回収し得るため、多重ファイルロックの実装は見送り、運用で 1 DB につき 1 インスタンスを守る。 | 複数インスタンスでの運用や `dock` 統合が要件になったとき | [#2 R-07（A2）](https://github.com/crelua/agent-runner/issues/2#6-技術的な選択肢制約リスク) | `tasazuma` / `2026-12-16`（[#3 §2 J-05](https://github.com/crelua/agent-runner/issues/3#2-特記事項)、[確定コメント](https://github.com/crelua/agent-runner/issues/3#issuecomment-7756062887)） |
 
 ## 運用ルール
 
