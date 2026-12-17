@@ -1,6 +1,6 @@
 // Command agent-runner は許可リスト型の非対話ジョブを直列に実行するローカルランナーである。
 //
-// 使い方は `agent-runner serve` のみで、設定は環境変数から注入する（D01）。
+// `agent-runner serve` はサービスを起動し、`agent-runner submit` は受付だけを行う。
 // 常駐化・自動再起動・ログ保存は OS や親プロセスへ委任し、フォアグラウンドで動作する。
 package main
 
@@ -22,11 +22,14 @@ const (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 // run はサブコマンドを解釈して実行し、終了コードを返す。
-func run(args []string, stderr io.Writer) int {
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "submit" {
+		return runSubmit(args[1:], stdout, stderr)
+	}
 	if len(args) != 1 || args[0] != "serve" {
 		// 引数は秘密値を含み得るため、使い方だけを表示してエコーしない。
 		_, _ = fmt.Fprintln(stderr, "usage: agent-runner serve")

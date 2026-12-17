@@ -25,6 +25,8 @@
 - **フォアグラウンド HTTP サーバー（`agent-runner serve`）**:
   - `127.0.0.1` 限定バインド、`Host` / `Origin` 検証、認証トークンによるローカル保護。
   - 生存確認（`GET /healthz`）、構造化ログ（Go 標準 `log/slog` で標準出力／標準エラー出力へ出力）、`SIGINT` / `SIGTERM` による Graceful Shutdown。
+- **汎用投入 CLI（`agent-runner submit`）**:
+  - ローカルの利用者や外側の自動化が、非秘密の引数と環境からの認証情報を使って `POST /jobs` へ投入し、受付時点のジョブ ID と状態だけを受け取る。結果の待機やジョブ定義の選択は行わない。
 - **SQLite 永続 Queue・直列実行管理**:
   - ジョブ受付（`POST /jobs`）、状態・結果照会（`GET /jobs/{id}`）、必要に応じたキャンセル（`POST /jobs/{id}/cancel`）。
   - 冪等キーによる重複投入・無限ループ防止。
