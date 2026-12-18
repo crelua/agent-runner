@@ -103,3 +103,22 @@ func TestLoadRejectsSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadSubmitTargetAcceptsPortBoundariesWithoutServerPaths(t *testing.T) {
+	t.Setenv("AGENT_RUNNER_ADDR", "127.0.0.1")
+	t.Setenv("AGENT_RUNNER_DATA_DIR", "")
+	t.Setenv("AGENT_RUNNER_CONFIG", "")
+	t.Setenv("AGENT_RUNNER_TOKEN", "test-token")
+
+	for _, port := range []string{"1", "65535"} {
+		t.Run(port, func(t *testing.T) {
+			t.Setenv("AGENT_RUNNER_PORT", port)
+
+			addr, token, err := config.LoadSubmitTarget()
+
+			if err != nil || addr != "127.0.0.1:"+port || token != "test-token" {
+				t.Error("submit の接続設定を解決できない")
+			}
+		})
+	}
+}
