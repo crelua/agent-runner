@@ -567,7 +567,7 @@ plutil -lint ~/Library/LaunchAgents/com.example.agent-runner.plist
 
 plist の主な設定: `KeepAlive` が `true`（終了すると launchd が再起動する）、`ExitTimeOut` が `30`（HTTP の drain 10 秒に子の回収と DB の終了処理の余裕を足した値）、`Umask` が `63`（8 進の `077`）。
 
-> **Claude Code の定義について（判断待ち）**: 配布のラッパーが環境に入れる秘密は `AGENT_RUNNER_TOKEN` だけで、`claude-*` が必要とする `ANTHROPIC_API_KEY` を渡す手段は含まれていない。plist に鍵を書くことは禁止である。このため、配布物のままの LaunchAgent では `claude-*` を有効にせず、フォアグラウンド起動（[§5.2](#52-起動)）で使う。LaunchAgent で鍵を渡す方法は、人間の判断を待つ未決事項である。Codex は `CODEX_HOME` の CLI 認証を使うため、この制約はない。
+> **Claude Code の定義について（運用上の制約）**: 配布のラッパーが環境に入れる秘密は `AGENT_RUNNER_TOKEN` だけで、`claude-*` が必要とする `ANTHROPIC_API_KEY` を渡す手段は含まれていない。plist に鍵を書くことは禁止である。このため、配布物のままの LaunchAgent では `claude-*` を有効にせず、フォアグラウンド起動（[§5.2](#52-起動)）で使う。LaunchAgent で鍵を渡す仕組みは提供しない（REQ-0003 で人間が現状の制約として確定）。Codex は `CODEX_HOME` の CLI 認証を使うため、この制約はない。
 
 ### 9.2 起動・確認・停止
 
