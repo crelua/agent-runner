@@ -1,0 +1,702 @@
+# agent-runner 導入・運用ガイド
+
+本書は、`agent-runner` を空の環境からビルドし、起動・投入・照会・取消・停止・復旧まで操作するための手順書である。対象読者は、採用先で `agent-runner` を動かす利用者と、OS・GitHub の設定を担当する管理者である。
+
+- 設計の背景は [docs/architecture.md](architecture.md)、受容済みのリスクは [docs/security-risk-register.md](security-risk-register.md) を参照する。
+- 本書の手順は配布物（`examples/`）と現行の実装に合わせてある。配布物を変更した場合は本書も同時に見直す。
+- 本書が示すのは技術的な手順である。実環境で採用するか、各定義を有効にするかは人間が判断する（[§12](#12-導入先で確認する事項未検証事項)）。
+
+## 目次
+
+1. [前提と信頼境界](#1-前提と信頼境界)
+2. [ビルド](#2-ビルド)
+3. [配置の全体像とトークンの生成](#3-配置の全体像とトークンの生成)
+4. [ジョブ定義の準備（14 種）](#4-ジョブ定義の準備14-種)
+5. [起動・停止（フォアグラウンド）](#5-起動停止フォアグラウンド)
+6. [API と submit の操作](#6-api-と-submit-の操作)
+7. [GitHub Actions からの投入（2 つの入口）](#7-github-actions-からの投入2-つの入口)
+8. [投入枠と呼出元の受領（1 件専有の運用）](#8-投入枠と呼出元の受領1-件専有の運用)
+9. [macOS launchd で常駐させる](#9-macos-launchd-で常駐させる)
+10. [運用上の必須事項（REQ-0002 からの引き継ぎ 4 点）](#10-運用上の必須事項req-0002-からの引き継ぎ-4-点)
+11. [更新・再起動・復旧](#11-更新再起動復旧)
+12. [導入先で確認する事項（未検証事項）](#12-導入先で確認する事項未検証事項)
+
+---
+
+## 1. 前提と信頼境界
+
+- **対象 OS**: macOS と Linux。Windows は対象外（`REQ-0002-RISK-05`）。
+- **単一の信頼ユーザー**: `serve`、self-hosted runner、ジョブの CLI は同じホスト・同じ OS ユーザー（以下「サービス UID」）で動かす。同じ UID による改ざんや OS 基盤の差し替えは信頼境界の外である。
+- **ループバック限定**: `serve` は `127.0.0.1` だけで待ち受ける。すべての API に Bearer トークンが必要である。
+- **常駐・再起動・ログ保存は OS に任せる**: `agent-runner` は自分でデーモン化せず、ログもファイルに保存しない。`launchd`・`systemd`・端末などの親が担当する。
+- **1 DB に 1 インスタンス**: 同じデータディレクトリを複数の `serve` で開かない（`REQ-0001-RISK-02`）。
+- **秘密の扱い**: トークンや API キーを、コマンドライン引数・URL・plist・リポジトリ・ログ・標準出力に置かない。本書の手順はすべて、ファイルから読んで環境変数に入れる形にしている。
+
+## 2. ビルド
+
+必要なもの: Go `1.27.5`（`go.mod` の `toolchain` と同じ）、Git。外部の C ツールチェーンは不要である。
+
+```bash
+git clone https://github.com/crelua/agent-runner.git
+```
+
+```bash
+cd agent-runner && CGO_ENABLED=0 go build -trimpath -o ./agent-runner ./cmd/agent-runner
+```
+
+生成した `agent-runner` が、`serve`（常駐サービス）と `submit`（投入クライアント）の両方を持つ単一バイナリである。開発者向けの品質検証は [.agents/project.md](../.agents/project.md) §3.2 を参照する。
+
+## 3. 配置の全体像とトークンの生成
+
+### 3.1 配置例
+
+本書では次の名前でパスを表す。実際のパスは導入先で決める。パスには英数字と `. _ - /` だけを使う。空白・`"`・`\`・`|`・`&` を含むパスは、JSON・固定コマンド・置換手順で壊れるため使わない。シンボリックリンクを含めない実パスにする。
+
+| 名前 | 例 | 所有者・権限 | 内容 |
+|---|---|---|---|
+| `AR_PREFIX` | `/opt/agent-runner` | 管理者所有、サービス UID は書込不可 | `bin/agent-runner`、`libexec/agent-runner-authorize.sh`、`libexec/agent-runner-serve.sh` |
+| `AR_HOME` | サービス UID 専用の管理ディレクトリ | サービス UID、`0700` | `private/token`、`data/`、`logs/`、`jobs.json` |
+| `AR_CLI_HOME` | CLI 専用の HOME | サービス UID | ジョブの CLI に渡す `HOME`。私用の HOME と分ける |
+| `CODEX_HOME` | CLI 専用（Codex） | 管理者が保護 | Codex の `config.toml` と CLI 認証（[§4.5](#45-codex-cli-の導入前提)） |
+| `AR_WORKTREES` | 対象リポジトリ専用の Worktree 置き場 | サービス UID | 定義の `baseDir`。直下に `issue-<番号>` の Worktree を人間が事前に用意する |
+| `AR_SLOT` | 投入枠のルート | 呼出元が管理 | `assignment/`（読取専用の割当資料）と `tmp/`（実装・結合用の空の一時領域） |
+| `AR_TRUSTED` | 信頼済みの読取専用ルート | 管理者所有 | `development-workflow/`（計画検証器）と `gomodcache/` |
+| `AR_PATH` | 管理 PATH | 管理者所有のディレクトリだけ | ジョブの CLI に渡す `PATH`（[§4.6](#46-cli-の実体と管理-path)） |
+
+`AGENT_RUNNER_CONFIG`（`jobs.json`）・`baseDir`・`executable` とそれぞれの親ディレクトリは、他の OS ユーザーから書き込めないようにする（`REQ-0002-RISK-02`）。
+
+### 3.2 トークンの生成と保護（引き継ぎ 2: 高エントロピートークン）
+
+`serve` はトークンの長さや強さを検査しない（`REQ-0002-RISK-04`）。必ず 256 bit の乱数を使う。`examples/launchd/agent-runner-serve.sh` は「64 桁の 16 進 1 行（末尾の改行は 1 個まで）」だけを受け付けるため、次の形式で作る。
+
+```bash
+umask 077 && install -d -m 700 "$AR_HOME" "$AR_HOME/private"
+```
+
+```bash
+openssl rand -hex 32 > "$AR_HOME/private/token.new" && mv "$AR_HOME/private/token.new" "$AR_HOME/private/token"
+```
+
+- ファイルはサービス UID 所有・モード `0600`・リンク数 1 の通常ファイルにする。直接の親ディレクトリはサービス UID 所有で、グループ・その他に書込権限を与えない（推奨 `0700`）。
+- 値を画面に表示しない。`cat` や `echo` で確かめない。シェル履歴に値を残さない。
+- 読み込むときは、シェルの組込みコマンドでファイルから環境変数に入れる（[§6.1](#61-シェルでトークンを扱う)）。
+
+**ローテーション**: 投入枠を閉じ（[§8](#8-投入枠と呼出元の受領1-件専有の運用)）、上の 2 行で新しい値に置き換え、GitHub の Secret を更新し（[§7.3](#73-リポジトリ変数と-secret)）、`serve` を再起動する。古い値は再起動の時点で無効になる。
+
+## 4. ジョブ定義の準備（14 種）
+
+### 4.1 種別と配布ファイル
+
+種別は `<claude|codex>-<stage>` の 14 種である。stage は次の 7 つ。
+
+`pre-investigation`、`implementation-planning`、`plan-review`、`implementation`、`code-review`、`integration-test`、`security-audit`
+
+| 配布ファイル | 内容 |
+|---|---|
+| `examples/jobs/claude.json` | Claude Code `2.1.345` 向けの `claude-*` 7 定義 |
+| `examples/jobs/codex.json` | Codex CLI `0.174.0` 向けの `codex-*` 7 定義 |
+
+どちらも単独で `AGENT_RUNNER_CONFIG` に指定できる。`serve` が読む定義ファイルは 1 つなので、**両方を使う場合は 1 つの `jobs` に統合する**（[§4.3](#43-統合両方の-cli-を使う場合)）。全 14 定義に共通の契約:
+
+- パラメータは `issue_number` だけ（`parameters: {"issue_number": null}`）。番号は標準入力の固定指示に 1 回だけ埋め込まれ、argv には入らない。
+- 作業ディレクトリは `workDir: "issue-<番号>"`。`baseDir` 直下の既存 Worktree でなければ受付時に拒否される。
+- timeout は読取 5 工程が 900 秒、`implementation` が 3600 秒、`integration-test` が 1800 秒。
+
+### 4.2 マーカーの置換（ファイル全体を置換する）
+
+配布ファイルは導入先のパスをマーカーで表している。マーカーは `executable` や `baseDir` の値だけでなく、`args`（`--settings` の JSON 文字列や許可規則の中）と `stdinTemplate`（固定指示の本文）にも現れる。**一部のフィールドだけを置換すると、ジョブ開始時の照合が必ず失敗する（`判定: ESCALATE` で停止する）。必ずファイル全体の全出現を置換する。**
+
+| マーカー | 置換先 | 出現するファイル |
+|---|---|---|
+| `/ABSOLUTE/PATH/TO/claude` | Claude Code の実行ファイルの絶対パス | `claude.json` |
+| `/ABSOLUTE/PATH/TO/codex` | Codex CLI の実行ファイルの絶対パス | `codex.json` |
+| `/ABSOLUTE/PATH/TO/WORKTREES` | `AR_WORKTREES` | 両方 |
+| `/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT` | `AR_SLOT` | 両方 |
+| `/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED` | `AR_TRUSTED` | `claude.json` |
+
+置換例（BSD と GNU の `sed` で同じ動作にするため、新しいファイルへ書き出す）:
+
+```bash
+sed -e "s|/ABSOLUTE/PATH/TO/claude|$CLAUDE_BIN|g" -e "s|/ABSOLUTE/PATH/TO/WORKTREES|$AR_WORKTREES|g" -e "s|/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT|$AR_SLOT|g" -e "s|/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED|$AR_TRUSTED|g" examples/jobs/claude.json > "$AR_HOME/claude.jobs.json"
+```
+
+```bash
+sed -e "s|/ABSOLUTE/PATH/TO/codex|$CODEX_BIN|g" -e "s|/ABSOLUTE/PATH/TO/WORKTREES|$AR_WORKTREES|g" -e "s|/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT|$AR_SLOT|g" examples/jobs/codex.json > "$AR_HOME/codex.jobs.json"
+```
+
+置換漏れがないことを確認する。どちらも `0` になることが条件である。
+
+```bash
+grep -c '/ABSOLUTE/PATH' "$AR_HOME/claude.jobs.json" "$AR_HOME/codex.jobs.json"
+```
+
+### 4.3 統合（両方の CLI を使う場合）
+
+片方だけを使う場合は、置換後のファイルをそのまま `jobs.json` にする。両方を使う場合は `jobs` を 1 つにまとめる（例は `jq` を使う。手作業でもよい）。
+
+```bash
+jq -n --slurpfile c "$AR_HOME/claude.jobs.json" --slurpfile x "$AR_HOME/codex.jobs.json" '{jobs: ($c[0].jobs + $x[0].jobs)}' > "$AR_HOME/jobs.json"
+```
+
+```bash
+jq '.jobs | keys | length' "$AR_HOME/jobs.json"
+```
+
+結果が `14` であることを確認する。`serve` は起動時に定義を検証し、不正なら `startup_failed`（`reason: invalid_job_definitions`）で終了する。
+
+### 4.4 Claude Code の導入前提
+
+- `claude.json` は Claude Code `2.1.345` で確認した固定 argv を使う。`-p --bare --restricted --strict-mcp-config --disable-slash-commands --no-session-persistence --permission-mode dontAsk --permission-prompts none` に加え、工程ごとの `--tools`・`--allowedTools`・`--settings`（サンドボックスと環境）を固定している。
+- `envAllow` は `HOME`・`PATH`・`ANTHROPIC_API_KEY`。ジョブの子プロセスはこの 3 つだけを `serve` の環境から受け取る。そのため **`serve` を起動する環境に、`HOME=$AR_CLI_HOME`・`PATH=$AR_PATH`・モデル認証用の `ANTHROPIC_API_KEY` を設定する**。
+- `--settings` の `env` に `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` を固定しており、Bash とその子（`go test` が実行するテストを含む）から認証情報を除く。この効果とサンドボックスによる隔離は Linux（bubblewrap）で観測済みである。**macOS では未観測**であり、導入先で確認できない場合は `claude-*` を有効にしない（[§12](#12-導入先で確認する事項未検証事項)）。
+- Linux では `bwrap`（bubblewrap）と `socat` がサービス UID の管理 PATH から解決できること。ないと CLI が起動を拒否するか、Bash が使えない（安全側に失敗する）。
+- `implementation` と `integration-test` は Go のキャッシュと一時ファイルを `AR_SLOT/tmp` 配下に、モジュールを `AR_TRUSTED/gomodcache`（読取専用）に固定し、`GOPROXY=off`・`GOTOOLCHAIN=local`・`GOFLAGS=-mod=readonly`・`GOTELEMETRY=off` で動く。承認済みのモジュールキャッシュを事前に用意する。
+- `--bare` では Grep・Glob・Write ツールが提供されない。検索は限定 Bash の読取専用コマンド、新規作成は Edit で行う。
+- `implementation` では、リポジトリ由来の処理（`go test` など）がサンドボックス上で割当 Worktree 内の `.git`（Worktree ではポインタファイル）に書き込める。Git 管理情報は OS の権限で保護し、呼出元が受領時に差分を検査する。
+
+### 4.5 Codex CLI の導入前提
+
+- `codex.json` の argv は全 7 定義で `--ask-for-approval never exec --sandbox <MODE> -`。MODE は読取 5 工程が `read-only`、`implementation` と `integration-test` が `workspace-write`。
+- `envAllow` は `HOME`・`CODEX_HOME`・`PATH`。`serve` を起動する環境に、CLI 専用の `HOME`・`CODEX_HOME`・管理 PATH を設定する。モデル認証は `CODEX_HOME` の CLI 認証を使う。
+- 管理者が `CODEX_HOME/config.toml` を用意し、サービス UID から書き換えられないように保護する。固定指示が前提にしている内容は次のとおりである（`AR_SLOT` は実パスに置き換える）。
+
+```toml
+[sandbox_workspace_write]
+writable_roots = ["AR_SLOT/tmp"]
+exclude_tmpdir_env_var = true
+exclude_slash_tmp = true
+network_access = false
+
+[shell_environment_policy.set]
+TMPDIR = "AR_SLOT/tmp"
+TMP = "AR_SLOT/tmp"
+TEMP = "AR_SLOT/tmp"
+GOTMPDIR = "AR_SLOT/tmp"
+GOCACHE = "AR_SLOT/tmp/go-build"
+GOLANGCI_LINT_CACHE = "AR_SLOT/tmp/golangci-lint"
+XDG_CACHE_HOME = "AR_SLOT/tmp/cache"
+# 以下は Claude 側（claude.json の --settings）と同じ値に揃えるための推奨設定。
+GOMODCACHE = "AR_TRUSTED/gomodcache"
+GOPROXY = "off"
+GOTOOLCHAIN = "local"
+GOFLAGS = "-mod=readonly"
+GOTELEMETRY = "off"
+```
+
+- 追加の書込ルート、ユーザー・プロジェクト設定による上書き、Web 検索・MCP・未承認の hook は使わない。
+- `sandbox` はファイルの書込範囲を制限するが、コマンド名の許可リストではない。厳密にコマンドを限定する必要がある操作は、管理下のツール実行ポリシーで固定呼出しに絞る。実効制限を確認できないコマンドは、ジョブに任せず呼出元が実行する。
+- `read-only` のサンドボックスは読取を制限しない。`AR_SLOT/tmp` は全ジョブの開始前に空にしておく（[§8](#8-投入枠と呼出元の受領1-件専有の運用)）。
+
+### 4.6 CLI の実体と管理 PATH
+
+- 実行ファイルの実体を確認する（ネイティブバイナリかスクリプトか、スクリプトなら shebang のインタプリタ、シンボリックリンクならリンク先）。インタプリタも管理 PATH から解決できること。
+- 管理 PATH には、管理者所有の信頼済み絶対ディレクトリだけを並べる。空の要素、相対パス、Worktree、サービス UID が書き込めるディレクトリを含めない。PATH は権限制御の代わりにはならない。
+- サービス UID で、管理 PATH から次のコマンドが解決できることを確認する。
+
+| 用途 | コマンド |
+|---|---|
+| 全工程 | `git`、`grep`・`cat`・`ls`・`sha256sum` などの読取用標準コマンド（Codex は `rg` も使う） |
+| Linux の Claude | `bwrap`、`socat` |
+| 計画の検証（plan-review・implementation-planning） | `python3`（`jsonschema` 4.x を導入済み。CI は 4.23.0） |
+| 実装・結合 | Go `1.27.5`、`golangci-lint` `2.16.0`（Go 1.27.5 でビルド） |
+
+- **計画検証器の配置**: `AR_TRUSTED/development-workflow/` に、基準 SHA の `tools/development-workflow/scripts/` と `tools/development-workflow/schemas/` を**ディレクトリ構成ごと**コピーする。`validate-plan.py` は自分の位置から `../schemas/plan.schema.json` を読むため、`scripts/` だけを置くと動かない。`claude-plan-review` は次の固定コマンドだけを許可している。`python3 -I` はユーザーの site-packages を読まないため、`jsonschema` は管理 PATH 上の `python3` 自身の環境（システムまたは venv）に入れる。
+
+```text
+python3 -I AR_TRUSTED/development-workflow/scripts/validate-plan.py AR_SLOT/assignment/plan.json
+```
+
+- Codex の計画系 2 定義は検証器のパスを固定していない（「基準 SHA の管理済み validate-plan.py」）。Claude と同じ `AR_TRUSTED/development-workflow/scripts/validate-plan.py` に置き、割当資料の `preparedScope` に許可コマンドとして記載することを推奨する。
+
+### 4.7 工程別の実効能力（14 件）
+
+ジョブは外部通信、GitHub の認証・登録・Push、Git 管理情報の変更を行わない（CLI 自身のモデル認証・推論の通信は別）。Issue・PR への登録、commit・Push・子 PR、オンラインの検証は、すべて呼出元が行う。
+
+| 工程 | Claude（`--tools` と許可規則） | Codex | 書込先 | ジョブ内で行うこと | 呼出元が行うこと |
+|---|---|---|---|---|---|
+| pre-investigation | Read,Bash（読取専用コマンドだけ） | read-only | なし | 固定した git 差分・履歴と検索による参照調査 → 事前調査報告 | 外部一次資料・追加実測、調査 Issue への登録と読戻し |
+| implementation-planning | Read,Bash（読取専用コマンドだけ） | read-only | なし | 計画 JSON 案の作成。Claude は検証器・SHA 計算が**未実施・呼出元へ**（`判定: ESCALATE`）。Codex は検証器を実行できる範囲で実行 | 原文の切り出し、検証と SHA-256 計算、旧版保全、計画 Issue への登録 |
+| plan-review | Read,Bash＋検証器の固定コマンド | read-only | なし | `plan.json` の SHA-256・revision 照合、検証器、依存・受入対応の確認 → レビュー報告 | 親 PR への排他的な登録と読戻し、人間判断 |
+| implementation | Read,Edit,Bash＋`go list`/`go build`/`CGO_ENABLED=0 go build`/`go test -race`/`golangci-lint config verify`/`golangci-lint run`（すべて `./...` 固定） | workspace-write | 割当 Worktree と `AR_SLOT/tmp` | 割当範囲の編集、オフラインで可能な検証 → 差分と実装報告案 | 差分の確認、commit・Push・子 PR、担当 Issue への登録、オンライン検証・CI |
+| code-review | Read,Bash（読取専用コマンドだけ） | read-only | なし | 固定 SHA 間の差分確認 → レビュー報告 | 不足する再ビルド・実機検証、子 PR への登録と読戻し |
+| integration-test | Read,Edit,Bash＋`go list`/`go build`/`CGO_ENABLED=0 go build`/`go test -race`/`golangci-lint run`/`go test -race -overlay AR_SLOT/tmp/overlay.json ./...`。Edit は `AR_SLOT/tmp` だけ | workspace-write | `AR_SLOT/tmp` だけ（両 CLI とも、統合 SHA の製品ツリーと Git 管理情報は OS で読取専用にする） | 一時領域でのケース作成、ビルド・既存/結合テスト | 実 runner・実アカウント・OS 固有の確認、結合 Issue への登録、親 PR 集約、人間の受入 |
+| security-audit | Read,Bash（読取専用コマンドだけ） | read-only | なし | 公開面と権限の防御的な点検、読取専用の静的検査 → 監査報告 | 同じ SHA の `security.yml`（govulncheck）確認、報告の登録、是正の起票、人間判断 |
+
+呼出元が投入前に割当資料へ用意する入力は、工程ごとに次のとおりである。
+
+| 工程 | 入力（割当資料・Worktree） |
+|---|---|
+| pre-investigation | 要求、基準 SHA、既存設計、CI 証跡 |
+| implementation-planning | 親要求、調査報告、人間承認、スキーマ、基準ソース |
+| plan-review | 計画原文 `plan.json`、期待する SHA-256 と revision、要求・承認、旧指摘、基準/統合 SHA |
+| implementation | 確定済みタスク、先行成果物、割当ブランチと開始 SHA |
+| code-review | 子 PR の base/head SHA、対象タスク、既存試験と過去の指摘 |
+| integration-test | 統合 SHA、確定計画、各子 PR の検証記録、受入条件 |
+| security-audit | 基準 SHA、信頼境界、リスク台帳、前回監査、同じ SHA の検査証跡 |
+
+**割当資料**: `AR_SLOT/assignment/assignment.json` を投入前に置き、ジョブから書き込めないようにする（読取専用）。必須項目は `reservationId`（予約＝実行 ID）・`jobType`・`issueNumber`・`workDir`・`targetSha`・`preparedScope` の 6 つ。ジョブは開始時にこれと実際の作業ディレクトリ・HEAD を照合し、欠落や不一致があれば内容を開かずに `判定: ESCALATE` で止まる。plan-review では同じディレクトリに `plan.json` を置く。
+
+例（値は説明用）:
+
+```json
+{
+  "reservationId": "r-20261218-001",
+  "jobType": "codex-code-review",
+  "issueNumber": "48",
+  "workDir": "issue-48",
+  "targetSha": "0123456789abcdef0123456789abcdef01234567",
+  "preparedScope": "子PRのbase SHA、対象タスク、参照資料、許可コマンド、確認済みの実効分離の範囲"
+}
+```
+
+## 5. 起動・停止（フォアグラウンド）
+
+### 5.1 環境変数
+
+| 変数 | 必須 | 値 |
+|---|---|---|
+| `AGENT_RUNNER_ADDR` | 任意 | 未設定、または厳密に `127.0.0.1`。それ以外は起動を拒否する |
+| `AGENT_RUNNER_PORT` | 必須 | 十進の `1`〜`65535` |
+| `AGENT_RUNNER_DATA_DIR` | 必須（`serve`） | 絶対パス。なければ `0700` で作られ、`queue.db` とジョブログ `logs/<id>.log` が置かれる |
+| `AGENT_RUNNER_CONFIG` | 必須（`serve`） | ジョブ定義ファイルの絶対パス |
+| `AGENT_RUNNER_TOKEN` | 必須 | 認証トークン（空は不可） |
+
+`submit` が使うのは `AGENT_RUNNER_ADDR`・`AGENT_RUNNER_PORT`・`AGENT_RUNNER_TOKEN` だけである。設定に誤りがあると `serve` は `startup_failed`（`reason: invalid_config`、`item` に変数名）を出して終了する。値は出力しない。
+
+ジョブの子プロセスに渡る環境は各定義の `envAllow` だけである。`AGENT_RUNNER_` で始まる変数は子に渡らない。CLI 用の `HOME`・`PATH`・`CODEX_HOME`・`ANTHROPIC_API_KEY` は `serve` の環境に設定しておく（[§4.4](#44-claude-code-の導入前提)・[§4.5](#45-codex-cli-の導入前提)）。
+
+### 5.2 起動
+
+`examples/launchd/agent-runner-serve.sh` は、トークンファイルの所有者・モード・形式を検査してから `serve` を起動する。フォアグラウンドでも同じラッパーを使える（Linux でも動く）。導入時に、ラッパー内の `token_file` を `AR_HOME/private/token`、`runner` を `AR_PREFIX/bin/agent-runner` に書き換えて `AR_PREFIX/libexec/agent-runner-serve.sh` に置く。
+
+```bash
+(
+  export AGENT_RUNNER_ADDR=127.0.0.1 AGENT_RUNNER_PORT=8080
+  export AGENT_RUNNER_DATA_DIR="$AR_HOME/data" AGENT_RUNNER_CONFIG="$AR_HOME/jobs.json"
+  export HOME="$AR_CLI_HOME" PATH="$AR_PATH" CODEX_HOME="$CODEX_HOME"
+  exec /bin/sh "$AR_PREFIX/libexec/agent-runner-serve.sh"
+)
+```
+
+- `claude-*` を使う場合は、`exec` の前に保護したファイルから `IFS= read -r ANTHROPIC_API_KEY < 鍵ファイル && export ANTHROPIC_API_KEY` で鍵を設定する（値を引数に書かない）。
+- 起動に成功すると、標準エラーに JSON ログ `serve_started` が出る。ログはすべて標準エラーへの構造化ログであり、保存は親（端末・launchd・systemd）が行う。
+- 起動時に前回の `running` が残っていれば `failed`（`errorCode: interrupted`）に確定し、`jobs_recovered` を出す。自動で再実行はしない（[§11.3](#113-強制終了後の復旧)）。
+
+### 5.3 停止
+
+`SIGINT`（Ctrl-C）または `SIGTERM` で停止する。新しい受付を止め、HTTP の処理中要求を最大 10 秒待ち、実行中のジョブを止めて回収し、DB を閉じる。正常に終われば `serve_stopped`（`result: ok`）が出て終了コード 0 になる。失敗を含む場合は `result: failure` で終了コード 1 になる。
+
+- 実行中のジョブは停止時に取り消される（`errorCode: shutdown`）。停止は投入枠が閉じていて、待機・実行中のジョブがないときに行う。
+- `SIGKILL` などで強制終了すると、子孫プロセスが残ることがある（`REQ-0001-RISK-01`、[§11.3](#113-強制終了後の復旧)）。
+- `SIGHUP` は扱わない（既定動作で終了する）。ログのローテーションで `SIGHUP` を送る設定にしない（[§10.3](#103-ログの委任引き継ぎ-3)）。
+
+## 6. API と submit の操作
+
+### 6.1 シェルでトークンを扱う
+
+トークンを argv や画面に出さないため、ファイルからシェル組込みの `read` で読み、`curl` へは標準入力の設定として渡す。`printf` はシェルの組込みコマンドなので、プロセス一覧に値が現れない。
+
+```bash
+IFS= read -r AGENT_RUNNER_TOKEN < "$AR_HOME/private/token" && export AGENT_RUNNER_TOKEN AGENT_RUNNER_PORT=8080
+```
+
+```bash
+ar_curl() { printf 'header = "Authorization: Bearer %s"\n' "$AGENT_RUNNER_TOKEN" | curl --config - --silent --show-error --noproxy '*' --max-time 10 "$@"; }
+```
+
+- 宛先は必ず `http://127.0.0.1:<port>` と書く。`Host` が `127.0.0.1:<port>` と一致しない要求（`localhost` を使った場合など）や、別の `Origin` を持つ要求は `403` になる。
+- `--noproxy '*'` で、環境変数のプロキシにトークンを送らない。
+- 認証に失敗すると `401`（`WWW-Authenticate: Bearer`）、`Host`・`Origin` の不一致は `403` で、どちらも接続を切る。
+
+### 6.2 生存確認 `GET /healthz`
+
+```bash
+ar_curl http://127.0.0.1:8080/healthz
+```
+
+応答は `200` と `{"status":"ok"}`。この API にも認証が必要である。
+
+### 6.3 投入 `POST /jobs`
+
+自動化からの投入には `submit` を使う（[§6.6](#66-agent-runner-submit)）。HTTP を直接使う場合の本文は次のとおり。`type` と `params`（値はすべて文字列）は必須、`workDir`（空でない相対パス）と `idempotencyKey`（空でない文字列）は任意。未知の項目、重複キー、`null` は拒否される。本文の上限は 64 KiB、`Content-Type` は `application/json`（`charset=utf-8` は可）。
+
+```bash
+printf '%s\n' '{"type":"codex-code-review","params":{"issue_number":"48"},"workDir":"issue-48","idempotencyKey":"manual:r-20261218-001"}' > /tmp/payload.json
+```
+
+```bash
+ar_curl -X POST -H 'Content-Type: application/json' --data-binary @/tmp/payload.json http://127.0.0.1:8080/jobs
+```
+
+| 状態 | 意味 |
+|---|---|
+| `201` | 新しく受け付けた。本文はジョブ（下記） |
+| `200` | 同じ冪等キーと同じ内容（`type`・`params`・`workDir`）が既にある。既存のジョブを返し、再実行はしない |
+| `409` | 同じ冪等キーで内容が違う。`{"error":{"code":"idempotency_conflict","id":"<既存ID>"}}` |
+| `400` | `invalid_request`（形式）、`unknown_type`、`invalid_params`、`invalid_workdir`（Worktree がない・越境） |
+| `413` / `415` | 本文が 64 KiB 超 / `Content-Type` が不正 |
+| `500` | `definition_unavailable`（起動後に実行ファイルや `baseDir` の実体が変わった。[§11.1](#111-cli-の更新と定義の再読込)）、`internal` |
+| `503` | `unavailable`（停止中や DB の一時的な障害） |
+
+受付の成功（`201`/`200`）はジョブの成功を意味しない。同じ冪等キーは、過去に終了したジョブに対しても `200` で既存のジョブを返す。過去のジョブを意図せず再利用しないよう、キーは投入ごとに一意にする。
+
+### 6.4 照会 `GET /jobs/{id}`
+
+```bash
+ar_curl http://127.0.0.1:8080/jobs/1
+```
+
+`200` で次の形のジョブを返す。存在しない ID は `404`（`not_found`）。
+
+```json
+{"id":"1","type":"codex-code-review","state":"succeeded","createdAt":"…","startedAt":"…","finishedAt":"…","exitCode":0,"errorCode":null,"logRef":"logs/1.log","truncated":false,"cancelRequested":false}
+```
+
+- `state` は `queued` → `running` → `succeeded` / `failed` / `canceled`。
+- `errorCode` は失敗の分類（`nonzero_exit`、`timeout`、`start_failed`、`log_io`、`definition_changed`、`invalid_workdir`、`shutdown`、`interrupted` など）。
+- `logRef` は `AGENT_RUNNER_DATA_DIR` からの相対パスで、子の標準出力と標準エラーを合わせて先頭 1 MiB まで保存する。超えた分は捨てられ、`truncated` が `true` になる。終了報告は出力の末尾に出るため、`truncated: true` のときは報告が欠けている（[§8.4](#84-終了報告の受領)）。
+
+### 6.5 取消 `POST /jobs/{id}/cancel`
+
+本文は空にする（本文があると `400`）。
+
+```bash
+ar_curl -X POST http://127.0.0.1:8080/jobs/1/cancel
+```
+
+| 状態 | 意味 |
+|---|---|
+| `200` | 待機中のジョブを `canceled` にした、または既に終了していた（現在の状態を返す） |
+| `202` | 実行中のジョブに取消を要求した（`cancelRequested: true`）。子の停止後に `canceled` になる |
+| `404` | ジョブがない |
+
+取消・タイムアウトで止めるのは直接の子（CLI）だけで、孫プロセスの停止は保証しない。取消後は OS 上の残留プロセスと外部の副作用を確認する（[§8](#8-投入枠と呼出元の受領1-件専有の運用)）。
+
+### 6.6 agent-runner submit
+
+```text
+agent-runner submit --type TYPE --idempotency-key KEY [--work-dir REL] [--param NAME=VALUE ...]
+```
+
+```bash
+"$AR_PREFIX/bin/agent-runner" submit --type codex-code-review --idempotency-key manual:r-20261218-001 --work-dir issue-48 --param issue_number=48
+```
+
+- 設定は環境変数 `AGENT_RUNNER_PORT`・`AGENT_RUNNER_TOKEN`（`AGENT_RUNNER_ADDR` は任意）から読む。トークンを引数に書かない。
+- `--param` は最初の `=` で名前と値に分ける。値は非秘密のデータだけにする。0 件なら `params: {}` になる。
+- `127.0.0.1` へ 1 回だけ POST する。プロキシ・リダイレクト・自動再送はしない。応答の読了まで 5 秒、応答は 64 KiB まで。
+- 成功（`201`/`200`）すると、標準出力に `{"id":"1","state":"queued"}` の 1 行を出して終了コード 0。ジョブの完了は待たない。
+
+| 終了コード | 標準エラー | 意味 |
+|---|---|---|
+| `2` | `usage: …`、`invalid_config`、`request_too_large` | 送信前の失敗（引数・設定・64 KiB 超）。送信していない |
+| `1` | `idempotency_conflict` | `409`。同じキーで内容が違う |
+| `1` | `invalid_request`、`unauthorized`、`forbidden`、`unavailable`、`unexpected_status` | `400`・`401`・`403`・`503`・その他の状態 |
+| `1` | `submission_unknown`、`invalid_response`、`output_failed` | 通信断・タイムアウト・不正な応答・結果の出力失敗。**受付されなかったとは限らない** |
+| `1` | `request_encoding_failed`、`request_setup_failed` | 送信前の内部失敗。送信していない |
+
+`submission_unknown`・`invalid_response`・`output_failed` のときは、元のキーと同じ内容で再送すれば、受付済みなら `200` で同じ ID が返る。別のキーで送ると二重に受け付けられることがある。
+
+## 7. GitHub Actions からの投入（2 つの入口）
+
+`examples/workflows/agent-runner-submit.yml`（コピー用テンプレート）と `examples/workflows/agent-runner-authorize.sh`（認可・送信スクリプト）を使う。本リポジトリの CI ではない。
+
+### 7.1 導入の条件（満たせない場合は導入しない）
+
+- 適用先は**信頼された private リポジトリ**で、既定ブランチが `main` であること。public リポジトリ・共有 runner は対象外。
+- runner は `serve` と**同じホスト・同じ OS ユーザー**で動く専用の self-hosted runner であること。
+- `runs-on` のラベルは配車の条件であり、アクセス制御ではない。リポジトリに書き込める人は、任意のブランチに workflow を追加して runner と Secret を使える。**信頼された workflow・ref だけに runner と Secret を割り当てる外側の設定**（書込権限を信頼された人だけに限る、Organization の runner グループで利用できるリポジトリ・workflow を限定する、など）を導入条件とする。契約しているプランでこれを担保できない導入先には配備しない。
+- テンプレートはイベント値を `env` のデータとしてだけ渡し、`run` に式を展開しない。checkout も外部 Action も使わず、`permissions: {}` で動く。この性質を保つため、テンプレートの認可まわりを書き換えない。
+
+### 7.2 設置
+
+1. テンプレートを適用先リポジトリの `main` に `.github/workflows/agent-runner-submit.yml` として置く。
+2. 同じ版の認可スクリプトを runner ホストの `/opt/agent-runner/libexec/agent-runner-authorize.sh` に、配布バイナリを `/opt/agent-runner/bin/agent-runner` に置く。どちらも管理者所有で、サービス UID からは書き込めないようにする（親ディレクトリも含む）。
+3. 設置先やポートを変える場合は、テンプレートの次の値だけを置き換える。
+   - `run` 行のスクリプトのパス（2 か所）: `/opt/agent-runner/libexec/agent-runner-authorize.sh`
+   - `AGENT_RUNNER_BIN`: `/opt/agent-runner/bin/agent-runner`
+   - `AGENT_RUNNER_PORT`: `'8080'`（`serve` と同じ値）
+4. runner にラベル `self-hosted` と `agent-runner` を付ける（`runs-on: [self-hosted, agent-runner]`）。
+
+### 7.3 リポジトリ変数と Secret
+
+| 名前 | 種類 | 値 |
+|---|---|---|
+| `AGENT_RUNNER_ALLOWED_SENDER_IDS` | リポジトリ変数 | ラベル付与を許可する人間の GitHub 数値 ID を空白区切りで並べる。未設定・空、または 1 つでも不正な値があると、ラベル経由の投入はすべて拒否される |
+| `AGENT_RUNNER_TOKEN` | リポジトリ Secret | `serve` と同じトークン。認可後の送信ステップだけに渡される |
+
+数値 ID はログイン名ではない。`gh api users/<login> --jq .id` で確認できる。
+
+```bash
+gh variable set AGENT_RUNNER_ALLOWED_SENDER_IDS --body "12345678 23456789"
+```
+
+Secret は値を引数に書かず、ファイルから標準入力で渡す（末尾の改行を除く）。
+
+```bash
+tr -d '\n' < "$AR_HOME/private/token" | gh secret set AGENT_RUNNER_TOKEN
+```
+
+トークンをローテーションしたら、Secret も同時に更新する（[§3.2](#32-トークンの生成と保護引き継ぎ-2-高エントロピートークン)）。
+
+### 7.4 手動起動（workflow_dispatch）
+
+`main` 上でだけ、`job_type`（14 択）と `issue_number`（先頭ゼロなしの正の十進数）を指定して起動する。
+
+```bash
+gh workflow run agent-runner-submit.yml --ref main -f job_type=codex-code-review -f issue_number=48
+```
+
+### 7.5 ラベル付与（issues.labeled）
+
+許可表にいる人間が、Issue に `agent:<job_type>` ラベルを付けると投入される。使う種別のラベルを、大文字小文字まで含めて正確に作っておく。
+
+```bash
+gh label create agent:codex-code-review
+```
+
+```bash
+gh issue edit 48 --add-label agent:codex-code-review
+```
+
+- ジョブはラベルを自動で外さない。同じ種別をもう一度投入するには、人間がラベルを外して付け直す（新しい run になる）。
+- bot の操作、許可表にない人、`agent:` で始まらない・14 種に一致しないラベル、`main` 以外の ref は送信 0 件で拒否される。
+
+### 7.6 受付・再送・失敗の扱い
+
+- 冪等キーは `gh:<repository_id>:<event_name>:<run_id>:<job_type>`、内容は `type`・`params: {"issue_number": "N"}`・`workDir: "issue-N"` である。
+- workflow は受付（`201`/`200`）の直後に成功で終わる。**workflow の成功はジョブの完了ではなく、投入枠の解放でもない**。ジョブ ID は送信ステップのログに出る `{"id":…,"state":…}` で確認する。
+- 同じ run の Re-run は、元の起動者本人に限って同じキー・同じ内容で再送され、`200` で同じ ID が返る（DB は 1 件のまま）。許可表は試行ごとに現在の値で再評価される。
+- 新しい手動起動・ラベルの付け直しは新しい run なので、別のジョブとして受け付けられる。
+- 認可で拒否されると、認可ステップが固定の分類だけを出して失敗し、送信は行われない: `unauthorized: ref|sender|actor|action|label|job_type|issue_number|allowlist|event`。
+- 送信の失敗は `submit` の終了コードと分類（[§6.6](#66-agent-runner-submit)）がそのまま workflow の失敗になる。`409` は失敗である。`submission_unknown` のときは、新しい run を起こす前に同じ run を Re-run して受付の有無を確かめる。通信断のあとに新しい run で送ると別のジョブになる。
+- 別の run の間で同じ外部イベントが重複して届くことは防がない（Phase 1 の対象外）。
+
+## 8. 投入枠と呼出元の受領（1 件専有の運用）
+
+全 14 定義は、同じ CLI 専用 HOME・`CODEX_HOME`・`AR_SLOT` を共有する。前のジョブの一時物や CLI の履歴が次のジョブから見えないように、**待機・実行中・結果の未受領を合わせて高々 1 件**だけを扱う「投入枠」で運用する。`serve` の直列ワーカーや Actions の `concurrency` は、結果の受領までを守らない。この運用は呼出元の責務である。
+
+### 8.1 投入枠の所有者
+
+- 投入枠の所有者は、呼出元の単一の管理者（または明示的に承認された単一の投入主体）とする。
+- 手動起動・ラベル付与・Re-run・直接の `submit`・HTTP の**すべての入口**をこの主体に限る。次の依頼は、イベントを発行する前に、キューの外で保留する（ラベルを付けない・dispatch しない・`submit` しない）。
+- 排他を保証できない配備では投入しない。
+
+### 8.2 1 件の流れ
+
+1. **枠を開く前の確認**: 待機・実行中のジョブがない（既知の ID を `GET /jobs/{id}` で確認する）。未処理の workflow run（実行待ち・実行中）や受付の成否不明のイベントがない。前のジョブの子孫プロセスが残っていない。`AR_SLOT/tmp` が空で専有されている。CLI 専用 HOME・`CODEX_HOME` が履歴のない管理済みの初期状態である。初回と再開時も同じ確認をする。
+2. **予約**: 予約 ID を決め、対象 Issue・割当 Worktree（`AR_WORKTREES/issue-N`、対象 SHA・ブランチ）・読取資料を 1 件の予約に結び付ける。`AR_SLOT/assignment/assignment.json`（plan-review では `plan.json` も）を置き、読取専用にする。
+3. **投入**: 1 つの入口から 1 件だけ投入し、起動元の run ID と受付応答のジョブ ID を予約に記録する。
+4. **終端と子の停止の確認**: `GET /jobs/{id}` が `succeeded`・`failed`・`canceled` のいずれかになり、子孫プロセスが残っていないことを確認する。
+5. **受領**: ジョブ ID と対象 SHA で、`AGENT_RUNNER_DATA_DIR/logs/<id>.log`、実装の Worktree の差分、結合の `AR_SLOT/tmp` 内の証跡を、ジョブのツールから読めない保管先へ回収する（[§8.4](#84-終了報告の受領)）。
+6. **登録**: 受領担当が、必要な必須検証を権限のある環境で完了し、commit・Push・子 PR・所定の Issue・PR への登録と読戻し、同じ SHA の `security.yml` の成功確認を行う（[§8.5](#85-登録と工程判定)）。
+7. **初期化**: 受領を確認してから、当該実行の `AR_SLOT/tmp` の中身と割当資料を片付け、CLI 専用 HOME・`CODEX_HOME` から会話履歴・セッション・キャッシュ・自動再開状態を切り離して、管理済みの初期状態に戻す。承認済みの設定と CLI 自身の認証だけを分離して置き直し、退避先や認証はジョブのツールと子から読めないようにする。HOME 全体の一括削除や、ジョブ自身による掃除は求めない。
+8. **次件の許可**: 1 に戻る。
+
+受付の直後に workflow が終わっても、枠は解放されない。CLI の終了、取消、タイムアウト、再起動だけでも解放しない。
+
+### 8.3 連続する 2 件の例
+
+前件 A（`codex-implementation`、Issue 101）と後件 B（`claude-integration-test`、Issue 102）を続けて実行する例。どちらも `AR_SLOT/tmp` を使う。
+
+| 時点 | 呼出元の操作 | 確認すること |
+|---|---|---|
+| t0 | §8.2 の 1 を確認し、予約 `r-A` と `assignment.json`（`jobType: codex-implementation`、`issueNumber: "101"`）を用意 | `AR_SLOT/tmp` が空、HOME・`CODEX_HOME` が初期状態 |
+| t1 | A を dispatch。run ID とジョブ ID（例 `7`）を `r-A` に記録 | workflow は受付後すぐ成功するが、枠は A が専有したまま |
+| t2 | B の依頼が来ても、ラベル付与・dispatch をしない（キューの外で保留） | キューに B がない |
+| t3 | `GET /jobs/7` が終端になり、子孫プロセスがないことを確認 | `truncated: false`、終了報告の冒頭の判定と末尾の `報告終端` がある |
+| t4 | ログ・Worktree の差分・`AR_SLOT/tmp` の証跡を、ジョブ ID 7・対象 SHA と照合して保管先へ回収。登録と読戻し | 回収した証跡の SHA-256 と長さを記録 |
+| t5 | `AR_SLOT/tmp` の中身と `r-A` の割当資料を片付け、HOME・`CODEX_HOME` を初期状態に戻す | 前件の一時物・履歴が残っていない |
+| t6 | 予約 `r-B` を用意して B を投入 | B の開始時の照合（空の `AR_SLOT/tmp` など）が成立する |
+
+### 8.4 終了報告の受領
+
+- ジョブは終了時に、標準出力へ Markdown の終了報告を出す。冒頭行は `判定: PASS` / `判定: REVISE` / `判定: ESCALATE` のいずれかで、工程・対象・実行 ID（`reservationId`）・対象 SHA・実施したコマンドと版・結果・未実施の理由・未登録の登録先・成果物の所在（必要なら SHA-256 とバイト長）・次の主体と再開条件を含む。Codex の報告は末尾に `報告終端` を書く。Claude の implementation-planning は計画 JSON を `-----BEGIN PLAN JSON-----` と `-----END PLAN JSON-----` の間に出す。
+- ジョブは外部登録をしないため、工程 PASS を宣言しない。技術的な条件がすべて満たされても、冒頭は `判定: ESCALATE`（登録待ち）で、本文に `技術結果: 適合／工程状態: 未完了・登録引継ぎ` と書かれる。CLI の終了コード 0、受付の `200`/`201` は工程の判定ではない。
+- ログから原文や報告を取り出すときは、開始と終端の行、SHA と長さを照合する。
+- **`truncated: true`、末尾の欠落、ログが読めない場合は、正式な登録をしない。** 保持している完全な成果物（Worktree の差分、`AR_SLOT/tmp` の証跡）を回収する。読取工程で欠けた場合は、副作用がないことを確認してから、新しく認可した run で、分割や短縮した出力を取り直す（同じキーで再送しても再実行されない）。
+- 結果を受領する前に一時領域を消さない。秘密や生ログを Issue・PR に投稿しない。
+
+### 8.5 登録と工程判定
+
+- 受領担当は、対象 SHA と差分を照合し、ジョブで未実施の必須検証（例: Claude の implementation-planning の計画検証と SHA 計算、オンラインが必要な検証、CI）を権限のある環境で完了する。
+- 実装は受領担当が commit・Push・子 PR の作成または更新を行う。所定の Issue・PR へ登録して読み戻し、登録 URL と SHA を追記してから工程判定を更新する。
+- 親 PR への登録は排他を保証して行う。人間の受入とマージは既存の規約どおりである。
+
+### 8.6 停止条件と復旧
+
+次の場合は、ジョブ自身が内容を開かず、検証・掃除をせずに `判定: ESCALATE` で止まる。呼出元は枠を開かない。
+
+- 割当資料がない・読めない・必須項目が欠けている・作業ディレクトリや HEAD と一致しない（未準備・対象不一致）
+- `AR_SLOT/tmp` が存在しない・シンボリックリンク・空でない（隠しファイルを含む）、専有や分離を確認できない（実装・結合）
+- 共有 HOME の過去の状態が見える（分離不明）、依頼番号が正規の正十進数でない
+
+受付後の応答喪失、異常終了、取消、タイムアウト、`serve` の再起動のときは:
+
+1. 次件を止める（枠を開かない）。
+2. 読めない・未受領の証跡を保全し、不足している証跡・識別子（予約 ID、run ID、ジョブ ID、SHA）・復旧の担当者を記録する。
+3. 所有者が、投入元（未処理の run）・キュー・子プロセスの停止と受領状況を照合し、外部の副作用を確認する。欠けた結果は未完了として扱う。
+4. 一時領域と HOME・`CODEX_HOME` の清浄性を確かめ直してから、§8.2 の 1 からやり直す。再投入は新しく認可した run（新しいキー）で行う。
+
+## 9. macOS launchd で常駐させる
+
+`examples/launchd/com.example.agent-runner.plist`（ユーザー LaunchAgent）と `examples/launchd/agent-runner-serve.sh`（起動ラッパー）を使う。LaunchAgent は GUI ログインしたユーザーのドメイン（`gui/<uid>`）で動く。
+
+### 9.1 配置
+
+1. 配布物のマーカーを実パスに置き換える。ラッパーと plist は `/ABSOLUTE/PATH/agent-runner/…` という別系統のマーカーを使う。
+
+| ファイル | マーカー | 置換先 |
+|---|---|---|
+| ラッパー | `token_file='/ABSOLUTE/PATH/agent-runner/private/token'` | `AR_HOME/private/token` |
+| ラッパー | `runner='/ABSOLUTE/PATH/agent-runner/bin/agent-runner'` | `AR_PREFIX/bin/agent-runner` |
+| plist | `ProgramArguments` の `/ABSOLUTE/PATH/agent-runner/bin/agent-runner-serve.sh` | `AR_PREFIX/libexec/agent-runner-serve.sh` |
+| plist | `AGENT_RUNNER_DATA_DIR` の `/ABSOLUTE/PATH/agent-runner/data` | `AR_HOME/data` |
+| plist | `AGENT_RUNNER_CONFIG` の `/ABSOLUTE/PATH/agent-runner/jobs.json` | `AR_HOME/jobs.json` |
+| plist | `StandardOutPath`・`StandardErrorPath` の `/ABSOLUTE/PATH/agent-runner/logs/…` | `AR_HOME/logs/stdout.log`・`AR_HOME/logs/stderr.log` |
+
+   置換後に `grep -c '/ABSOLUTE/PATH'` で `0` を確認する。必要なら `Label`（`com.example.agent-runner`）を自分の逆ドメイン名に変え、ファイル名も同じ名前にする。
+2. plist の `EnvironmentVariables` に、ジョブの CLI 用の非秘密の値（`HOME`=`AR_CLI_HOME`、`PATH`=`AR_PATH`、Codex を使う場合は `CODEX_HOME`）を加える。launchd が既定で設定する `HOME`・`PATH` に頼らない。**秘密（トークン・API キー）は plist に書かない。**
+3. 事前に作っておくもの: トークンファイル（[§3.2](#32-トークンの生成と保護引き継ぎ-2-高エントロピートークン)）、`AR_HOME/logs`（ログの親ディレクトリ）、`AR_HOME/data`、`AR_HOME/jobs.json`。
+4. ラッパーが検査するのは、トークンファイルとその直接の親だけである（通常ファイル・リンク不可・サービス UID 所有・`0600`・リンク数 1・64 桁 16 進の 1 行、親はサービス UID 所有でグループ・その他に書込権限なし、macOS では ACL なし）。それより上のパスと実行ファイルは、信頼済みの固定絶対パスに置くこと（ラッパーは検査しない）。親ディレクトリは `0700` を推奨する（書込権限がなければ `0500` や setgid でも通る）。
+5. plist を `~/Library/LaunchAgents/` に置き、構文を確認する。
+
+```bash
+plutil -lint ~/Library/LaunchAgents/com.example.agent-runner.plist
+```
+
+plist の主な設定: `KeepAlive` が `true`（終了すると launchd が再起動する）、`ExitTimeOut` が `30`（HTTP の drain 10 秒に子の回収と DB の終了処理の余裕を足した値）、`Umask` が `63`（8 進の `077`）。
+
+> **Claude Code の定義について（運用上の制約）**: 配布のラッパーが環境に入れる秘密は `AGENT_RUNNER_TOKEN` だけで、`claude-*` が必要とする `ANTHROPIC_API_KEY` を渡す手段は含まれていない。plist に鍵を書くことは禁止である。このため、配布物のままの LaunchAgent では `claude-*` を有効にせず、フォアグラウンド起動（[§5.2](#52-起動)）で使う。LaunchAgent で鍵を渡す仕組みは提供しない（REQ-0003 で人間が現状の制約として確定）。Codex は `CODEX_HOME` の CLI 認証を使うため、この制約はない。
+
+### 9.2 起動・確認・停止
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.agent-runner.plist
+```
+
+```bash
+launchctl print gui/$(id -u)/com.example.agent-runner
+```
+
+`AR_HOME/logs/stderr.log` に `serve_started` が出て、[§6.2](#62-生存確認-get-healthz) の生存確認が `200` になることを確かめる。
+
+**通常の停止**は `bootout` で行う。launchd が `SIGTERM` を送り、`ExitTimeOut`（30 秒）の範囲で終了を待つ。`stderr.log` に `serve_stopped`（`result: ok`）が出ることを確認する。
+
+```bash
+launchctl bootout gui/$(id -u)/com.example.agent-runner
+```
+
+- `KeepAlive` が有効なので、プロセスを `kill` しても再起動される。止めるときは `bootout` を使う。
+- `launchctl kickstart -k` は実行中のプロセスを強制終了して再起動する。実行中のジョブは中断され（再起動後に `interrupted`）、子孫が残ることがある。通常の停止や再起動に使わない。
+- 停止・再起動は投入枠が閉じていて、待機・実行中のジョブがないときに行う（[§8](#8-投入枠と呼出元の受領1-件専有の運用)）。
+
+### 9.3 起動失敗のループ
+
+トークンファイルが欠けている・権限が広い・形式が不正だと、ラッパーは固定のメッセージ（`agent-runner launch: …`）を出して終了する。`KeepAlive` のため launchd は約 10 秒（既定の `ThrottleInterval`）ごとに起動を無期限に繰り返し、`stderr.log` に同じメッセージがたまる。気付いたら `bootout` し、原因を直してから `bootstrap` する。導入前に秘密ファイルを用意し、ログの委任（[§10.3](#103-ログの委任引き継ぎ-3)）も設定しておく。
+
+## 10. 運用上の必須事項（REQ-0002 からの引き継ぎ 4 点）
+
+### 10.1 OS ファイアウォールの併用（引き継ぎ 1）
+
+`serve` は同時接続を 64 本に制限し、認証失敗を即時に切断する。それでも、同じホストに別の OS ユーザーがいる環境では、そのユーザーが接続枠を埋めて受付を妨げられる（`REQ-0002-RISK-01`）。**マルチユーザー環境では、送信側の UID でポートへの接続を制限する OS ファイアウォールを併用する。** 設定の適用は管理者が担当する。以下は例で、`8080` と UID は導入先の値に置き換える。
+
+**macOS（pf）**: 既定の `/etc/pf.conf` は `set skip on lo0` でループバックを検査しない。ループバックのフィルタを有効にしたうえで、`user` 条件（送信側ソケットの所有者）で許可・拒否する。
+
+```text
+pass out quick on lo0 proto tcp from any to 127.0.0.1 port 8080 user 501 keep state
+block return out quick on lo0 proto tcp from any to 127.0.0.1 port 8080
+```
+
+**Linux（iptables）**: `OUTPUT` チェーンで `owner` モジュールを使う（nftables では `meta skuid` で同じ条件を書ける）。
+
+```text
+iptables -A OUTPUT -o lo -p tcp -d 127.0.0.1 --dport 8080 -m owner --uid-owner 1001 -j ACCEPT
+iptables -A OUTPUT -o lo -p tcp -d 127.0.0.1 --dport 8080 -j REJECT
+```
+
+確認: 許可した UID（サービス UID と runner）から [§6.2](#62-生存確認-get-healthz) が `200` になり、別の UID からの接続が HTTP の応答前に拒否されること。単一ユーザーのホストでは必須ではない。
+
+### 10.2 高エントロピートークン（引き継ぎ 2）
+
+[§3.2](#32-トークンの生成と保護引き継ぎ-2-高エントロピートークン) のとおり、`openssl rand -hex 32` で生成した値を保護したファイルに置き、`serve`（ラッパー）と runner の Secret で同じ値を使う。ローテーションは両方を同時に行う。
+
+### 10.3 ログの委任（引き継ぎ 3）
+
+`serve` のログは標準エラーへの JSON 行（`log/slog`）だけで、ファイルへの保存・ローテーション・レート制限は親に任せる。認証失敗などの拒否ログもアプリでは間引かない。
+
+- **macOS（launchd ＋ newsyslog）**: launchd は `StandardErrorPath` のファイルを起動時に開き、プロセスはそのファイル記述子に書き続ける。`serve` は `SIGHUP` やログの再オープンに対応していない（`SIGHUP` を受けると終了する）。newsyslog ではシグナルを送らない `N` フラグを使う。リネーム方式のローテーション後も、次に起動するまでは古いファイルに書き込まれる点に注意する。容量を確実に区切るには、投入枠が閉じているときに `bootout` → `newsyslog -F`（強制ローテーション）→ `bootstrap` の順で行う。`/etc/newsyslog.d/agent-runner.conf` の例（10 MiB で 7 世代、所有者と権限は導入先に合わせる）:
+
+```text
+# logfilename           [owner:group]  mode count size  when flags（AR_HOME は実パスに置き換える）
+AR_HOME/logs/stderr.log  svc:staff   600  7     10240 *    N
+AR_HOME/logs/stdout.log  svc:staff   600  7     10240 *    N
+```
+
+- **Linux（systemd ＋ journald）**: systemd のサービスで動かすと、標準エラーはパイプ経由で journald に送られるため、ファイル記述子の再オープンは不要である。保存容量は `journald.conf` の `SystemMaxUse` など、レート制限は `RateLimitIntervalSec`・`RateLimitBurst`（ユニット側は `LogRateLimitIntervalSec`・`LogRateLimitBurst`）で設定する。
+- **ジョブログは別管理**: `AGENT_RUNNER_DATA_DIR/logs/<id>.log` はジョブごとに 1 MiB まで（超過分は捨てられ `truncated`）で、`serve` は削除しない。総量と保持期間は運用者が管理する。受領が終わる前のログは消さない。ログと `queue.db` には CLI の出力が残るため、サービス UID だけが読めるようにし、ジョブのツールからは読めないようにする（[§12](#12-導入先で確認する事項未検証事項)）。
+
+### 10.4 RLIMIT_NOFILE と同時接続 64（引き継ぎ 4）
+
+`serve` はファイル記述子を、待受 1、接続最大 64、SQLite の `queue.db`・WAL・共有メモリ、ジョブログ、子プロセスのパイプに使う。**`serve` を実際に起動する経路（launchd・systemd・端末）**で、ソフトとハードの `RLIMIT_NOFILE` に十分な余裕があることを確認する。目安は 256 以上である。
+
+- Go 1.19 以降のプログラムは起動時にソフト上限をハード上限まで引き上げる（子プロセスには元のソフト上限を戻す）。そのため実効の上限は起動経路のハード上限で決まる。
+- **Linux**: 実行中のプロセスで確認する。systemd では `LimitNOFILE=` で設定する。
+
+```bash
+grep 'Max open files' /proc/"$(pgrep -f 'agent-runner serve')"/limits
+```
+
+- **macOS**: launchd の既定値は `launchctl limit maxfiles`、プロセスあたりの上限は `sysctl kern.maxfilesperproc` で確認する。変える場合は plist に `SoftResourceLimits`・`HardResourceLimits` の `NumberOfFiles` を加える。使用中の数は `lsof -p <pid> | wc -l` で見られる。
+
+## 11. 更新・再起動・復旧
+
+### 11.1 CLI の更新と定義の再読込
+
+定義は `serve` の起動時に 1 回だけ読む。定義のダイジェストには、実行ファイルのシンボリックリンクを解決した実体のパスが含まれる。CLI の更新でリンク先が変わると、次のようになる。
+
+- 再起動前の受付: `500 definition_unavailable`（実体が起動時と違う）
+- 更新前に受け付けて更新後に実行されたジョブ: `failed`（`errorCode: definition_changed`）
+
+手順:
+
+1. 投入枠を閉じ、新しい依頼をキューの外で保留する。
+2. 待機・実行中のジョブがないことを確認する（既知の ID を照会する。必要なら `serve` を止めてから `sqlite3 -readonly "$AR_HOME/data/queue.db" "SELECT id, type, state FROM jobs WHERE state IN ('queued','running')"` で確認する）。
+3. `serve` を停止し、CLI を更新する。版（`--version`）、実体、管理 PATH 上の補助コマンドを確認し直す。版が配布定義の前提（Claude Code `2.1.345`、Codex CLI `0.174.0`）と違う場合は、固定 argv と実効権限を確認し直すまで当該定義を有効にしない。
+4. `serve` を起動する（定義が読み直される）。
+
+`definition_changed`・`definition_unavailable` で失敗したジョブは、すぐに再投入しない。外部の副作用（Worktree の差分、途中まで進んだ処理）を確認してから、新しいキーで投入する。同じキーでは過去のジョブが `200` で返るだけで、再実行されない。
+
+### 11.2 再起動
+
+`serve` を止める前に投入枠を閉じ、待機・実行中のジョブがないことを確認する。止めると実行中のジョブは取り消される（`shutdown`）。
+
+### 11.3 強制終了後の復旧
+
+- 起動時に、前回の `running` は `failed`（`interrupted`）になる。自動で再実行しない。
+- `SIGKILL` などの後は、子孫プロセスが残って次のジョブと並行して動くことがある（`REQ-0001-RISK-01`）。再投入の前に OS 上の残留プロセス（例: `pgrep -f "$CODEX_BIN"`）と外部の副作用を確認する。
+- [§8.6](#86-停止条件と復旧) の手順で、枠を開く前に清浄性を確認する。
+- 同じ `AGENT_RUNNER_DATA_DIR` を別ポートの `serve` で開かない（`REQ-0001-RISK-02`）。
+
+### 11.4 テンプレートを変更したとき（本リポジトリの保守）
+
+`examples/workflows/`・`examples/jobs/`・`examples/launchd/` の YAML・JSON・シェルだけを変更する PR では、`go.yml` の `paths` に該当せず、Go の CI が自動では動かない。対象の ref で `go.yml` を `workflow_dispatch` で起動し、配布物の恒久テストを確認する。
+
+## 12. 導入先で確認する事項（未検証事項）
+
+次の項目は、配布物の静的な検証やスタブでは証明できない。導入先の管理者または結合工程が確認する。確認できない形態の定義は有効にせず、採用するかどうかは人間が判断する。
+
+| 区分 | 確認すること |
+|---|---|
+| GitHub（G07） | 専用の private 試験リポジトリでの実配車。Re-run 時の `vars` の再評価と `triggering_actor`、Secret の対象 ref の制限。実 `serve`／SQLite と接続した両入口で、初回 `201`・同一 run の再送 `200`（DB 1 件）・`409` と非認可で追加 0 件・受付直後の終了 |
+| 操作手順（G08） | 本書の手順で build・生存確認・投入・照会・取消を再現する。macOS で `bootstrap`／`bootout`、`ExitTimeOut` 内の `serve_stopped` 成功ログ、子の回収を観測する。別 UID でのファイアウォール、ローテーション後のファイル記述子、実効 `RLIMIT_NOFILE` を確認する |
+| CLI の実効境界（G09） | サービス UID で、CLI の実体・インタプリタ・補助コマンドが管理 PATH から解決すること。読取工程は製品を編集できない、実装は割当範囲だけ編集できる、結合は一時領域だけに書けて製品と Git 管理情報への書込が拒否される、無関係な外部通信・GitHub 操作が拒否されることを観測する。Claude は子・孫・子テストに鍵が見えないこと（**macOS は未観測**）。Codex は `writable_roots`・`exclude_*` の効果と、認証ストアがツールから読めないこと。サンドボックスが `AR_SLOT/tmp` に項目を作ると開始時の空確認が常に失敗する（安全側）ため、その有無も確認する |
+| 読取の分離 | トークンファイル、`AGENT_RUNNER_DATA_DIR`（他ジョブのログと `queue.db`）、退避した証跡、SSH・GitHub・CLI の認証情報、私用ファイルが、ジョブのファイルツール・Bash・子プロセスから読めないこと。HOME・作業ディレクトリ・`envAllow` だけで隔離されたとみなさない。特に Codex の `read-only` サンドボックスは読取を制限しない |
+| 連続 2 件（G09） | 同じ固定パスを使う 2 件で、前件の終端だけでは後件を投入しないこと。受領と初期化の後だけ後件を許すこと。前件の一時物・HOME・`CODEX_HOME` の履歴が後件から見えず、自動再開もないこと。未準備・非空・分離不明では副作用ゼロで `判定: ESCALATE` になり、前件の証跡が変わらないこと |
+| 認証と費用 | 両 CLI の実認証・実推論、利用条件・外部送信・課金。承認されたアカウントだけを使い、秘密や私用 HOME を入力に混ぜない |
+
+導入時に一般的に起きうるリスク:
+
+- 通信が切れると受付の成否が分からない。新しい run で送ると別のジョブになる。元の run と内容を照合してから判断する。
+- 同じ UID の侵害、共用のホストや runner、信頼できない workflow への runner の割当は、既存の信頼境界を越える。ラベルだけで runner を守れない。
+- 投入枠の運用（全入口の一元化、受付・子の停止・受領・初期化の確認）を担保できない導入先では、枠を開かない。

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.example.agent-runner</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/ABSOLUTE/PATH/agent-runner/bin/agent-runner-serve.sh</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>AGENT_RUNNER_ADDR</key>
+        <string>127.0.0.1</string>
+        <key>AGENT_RUNNER_PORT</key>
+        <string>8080</string>
+        <key>AGENT_RUNNER_DATA_DIR</key>
+        <string>/ABSOLUTE/PATH/agent-runner/data</string>
+        <key>AGENT_RUNNER_CONFIG</key>
+        <string>/ABSOLUTE/PATH/agent-runner/jobs.json</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/ABSOLUTE/PATH/agent-runner/logs/stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/ABSOLUTE/PATH/agent-runner/logs/stderr.log</string>
+    <key>KeepAlive</key>
+    <true/>
+    <!-- HTTP drain の10秒に子プロセスの回収とDBの終了処理の余裕を加える。 -->
+    <key>ExitTimeOut</key>
+    <integer>30</integer>
+    <!-- 077 (8進数)。launchd は plist の integer を10進数として読む。 -->
+    <key>Umask</key>
+    <integer>63</integer>
+</dict>
+</plist>

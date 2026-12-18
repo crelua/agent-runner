@@ -1,4 +1,4 @@
-// Package config は serve の起動設定を環境変数から解決する。
+// Package config はサブコマンドの設定を環境変数から解決する。
 package config
 
 import (
@@ -37,9 +37,9 @@ func Load() (Config, error) {
 	if !filepath.IsAbs(configPath) {
 		return Config{}, errors.New("AGENT_RUNNER_CONFIG")
 	}
-	token := os.Getenv("AGENT_RUNNER_TOKEN")
-	if token == "" {
-		return Config{}, errors.New("AGENT_RUNNER_TOKEN")
+	token, err := resolveToken()
+	if err != nil {
+		return Config{}, err
 	}
 
 	return Config{
@@ -48,6 +48,27 @@ func Load() (Config, error) {
 		ConfigPath: configPath,
 		Token:      token,
 	}, nil
+}
+
+// LoadSubmitTarget はサーバー起動用のパスを要求せず、ループバックの投入先と認証トークンを解決する。
+func LoadSubmitTarget() (addr, token string, err error) {
+	addr, err = resolveListenAddr()
+	if err != nil {
+		return "", "", err
+	}
+	token, err = resolveToken()
+	if err != nil {
+		return "", "", err
+	}
+	return addr, token, nil
+}
+
+func resolveToken() (string, error) {
+	token := os.Getenv("AGENT_RUNNER_TOKEN")
+	if token == "" {
+		return "", errors.New("AGENT_RUNNER_TOKEN")
+	}
+	return token, nil
 }
 
 func resolveListenAddr() (string, error) {
