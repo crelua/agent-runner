@@ -1,0 +1,93 @@
+# agent-runner への非同期投入ワークフロー（コピー用テンプレート）。
+#
+# 本ファイルは本リポジトリの CI ではない。適用先リポジトリの .github/workflows/ へコピーして使う。
+# 適用条件（満たせない場合は導入しない）:
+#   - 信頼された private リポジトリで、既定ブランチが main であること（public リポジトリ・共有 runner は対象外）。
+#   - agent-runner serve と同じホスト・同じユーザーで動く専用 self-hosted runner を使うこと。
+#     runs-on のラベルは配車条件でありアクセス制御ではない。信頼された workflow/ref だけに runner と
+#     Secret を割り当てる外側の管理設定（runner グループ・Secret の適用範囲など）を導入条件とする。
+#   - 下記の絶対パスへ、管理者だけが書込めるように配布バイナリと同じ版の認可スクリプトを設置すること。
+#   - リポジトリ変数 AGENT_RUNNER_ALLOWED_SENDER_IDS に、ラベル付与を許可する人間の GitHub 数値 ID を
+#     空白区切りで設定すること（未設定・空・不正な値があればラベル経由の投入はすべて拒否される）。
+#   - リポジトリ Secret AGENT_RUNNER_TOKEN に serve と同じトークンを設定すること。
+#
+# 入口:
+#   - workflow_dispatch: main 上でのみ、job_type（14 択）と issue_number を指定して手動起動する。
+#   - issues.labeled: 許可表の人間が agent:<job_type> ラベルを付与したときだけ投入する。
+# 受付（201/200）の直後に終了し、ジョブの完了は待たない。409・通信失敗などは失敗として終了する。
+# 同じ run の Re-run は同じ冪等キー・同じ内容で再送され（200）、新しい起動・ラベル再付与は新しい run として別に受け付けられる。
+name: agent-runner submit
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_type:
+        description: 投入する種別
+        required: true
+        type: choice
+        options:
+          - claude-pre-investigation
+          - claude-implementation-planning
+          - claude-plan-review
+          - claude-implementation
+          - claude-code-review
+          - claude-integration-test
+          - claude-security-audit
+          - codex-pre-investigation
+          - codex-implementation-planning
+          - codex-plan-review
+          - codex-implementation
+          - codex-code-review
+          - codex-integration-test
+          - codex-security-audit
+      issue_number:
+        description: 対象の Issue 番号（先頭ゼロなしの正の十進数）
+        required: true
+        type: string
+  issues:
+    types:
+      - labeled
+
+permissions: {}
+
+jobs:
+  submit:
+    # 対象外のイベントを早期に除く粗い条件。Actions 式の比較は大小文字を区別しないため、
+    # 最終判定は認可スクリプトが大小文字を区別した完全一致で行う。
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.sender.type == 'User') || (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.sender.type == 'User' && startsWith(github.event.label.name, 'agent:'))
+    runs-on: [self-hosted, agent-runner]
+    timeout-minutes: 5
+    steps:
+      # 認可ステップはトークンを持たない。イベント値は env のデータとしてだけ渡す。
+      - name: Authorize event
+        id: authorize
+        shell: /bin/sh -eu {0}
+        env:
+          AR_EVENT_NAME: ${{ github.event_name }}
+          AR_REF: ${{ github.ref }}
+          AR_ACTOR: ${{ github.actor }}
+          AR_ACTOR_ID: ${{ github.actor_id }}
+          AR_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          AR_SENDER_TYPE: ${{ github.event.sender.type }}
+          AR_SENDER_ID: ${{ github.event.sender.id }}
+          AR_EVENT_ACTION: ${{ github.event.action }}
+          AR_LABEL_NAME: ${{ github.event.label.name }}
+          AR_EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+          AR_INPUT_JOB_TYPE: ${{ inputs.job_type }}
+          AR_INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          AGENT_RUNNER_ALLOWED_SENDER_IDS: ${{ vars.AGENT_RUNNER_ALLOWED_SENDER_IDS }}
+        run: exec /bin/sh /opt/agent-runner/libexec/agent-runner-authorize.sh authorize
+
+      # 認可が成功した場合だけ実行される（既定の success() 条件）。トークンはこのステップだけに渡す。
+      - name: Submit job
+        shell: /bin/sh -eu {0}
+        env:
+          AR_JOB_TYPE: ${{ steps.authorize.outputs.job_type }}
+          AR_ISSUE_NUMBER: ${{ steps.authorize.outputs.issue_number }}
+          AR_EVENT_NAME: ${{ github.event_name }}
+          AR_REPOSITORY_ID: ${{ github.repository_id }}
+          AR_RUN_ID: ${{ github.run_id }}
+          AGENT_RUNNER_BIN: /opt/agent-runner/bin/agent-runner
+          AGENT_RUNNER_PORT: '8080'
+          AGENT_RUNNER_TOKEN: ${{ secrets.AGENT_RUNNER_TOKEN }}
+        run: exec /bin/sh /opt/agent-runner/libexec/agent-runner-authorize.sh submit
