@@ -447,7 +447,8 @@ func runScript(t *testing.T, env []string, args ...string) stepResult {
 	ctx, cancel := context.WithTimeout(t.Context(), runWait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
-	cmd.Env = env
+	// nil は親プロセスの環境（CI の GITHUB_OUTPUT 等）の継承を意味するため、常に非 nil の明示した環境だけを渡す。
+	cmd.Env = append(make([]string, 0, len(env)), env...)
 	cmd.Dir = t.TempDir()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
