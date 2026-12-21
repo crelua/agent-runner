@@ -34,7 +34,7 @@ const (
 	sampleWorkDir = "issue-46"
 )
 
-// stages は D04 で固定された7工程。定義ファイルのキー順（配布順）と一致させる。
+// stages は D04 で固定された7工程。
 var stages = []string{
 	"pre-investigation",
 	"implementation-planning",
