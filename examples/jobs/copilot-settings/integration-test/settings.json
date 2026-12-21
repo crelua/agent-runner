@@ -1,0 +1,44 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "allowBypass": false,
+    "allowDevToolAccess": false,
+    "addCurrentWorkingDirectory": false,
+    "auth": {
+      "git": false,
+      "gh": false
+    },
+    "userPolicy": {
+      "network": {
+        "allowOutbound": false,
+        "allowLocalNetwork": false
+      },
+      "filesystem": {
+        "readonlyPaths": [
+          "<cwd>",
+          "<slot>/assignment",
+          "<trusted>"
+        ],
+        "readwritePaths": [
+          "<slot>/tmp"
+        ],
+        "deniedPaths": [
+          "<cli-home>",
+          "<copilot-home>",
+          "<runner-private>",
+          "<managed-settings>"
+        ]
+      }
+    }
+  },
+  "env": {
+    "GOCACHE": "<slot>/tmp/go-build",
+    "GOTMPDIR": "<slot>/tmp",
+    "GOLANGCI_LINT_CACHE": "<slot>/tmp/golangci-lint",
+    "GOMODCACHE": "<trusted>/gomodcache",
+    "GOFLAGS": "-mod=readonly",
+    "GOPROXY": "off",
+    "GOTOOLCHAIN": "local",
+    "GOTELEMETRY": "off"
+  }
+}
