@@ -157,7 +157,7 @@ func TestClaudeSamplesPrepareFixedInvocation(t *testing.T) {
 func assertClaudeArgv(t *testing.T, args []string, st claudeStage) {
 	t.Helper()
 
-	want := slices.Concat(claudeCommonPrefix, st.argv, []string{"--settings"})
+	want := slices.Concat(claudeCommonPrefix, st.argv, []string{"--model", "claude-opus-5-5", "--effort", "high", "--settings"})
 	if len(args) != len(want)+1 || !slices.Equal(args[:len(want)], want) {
 		t.Fatalf("argv = %q;\nwant %q + [settings]", args, want)
 	}
@@ -194,8 +194,7 @@ func TestClaudeSamplesBashOnlyWithFixedRules(t *testing.T) {
 
 func TestClaudeSamplesStdinStatesSlotAndReportRules(t *testing.T) {
 	common := []string{
-		"全 14 定義",
-		"高々 1 件",
+		"全定義・全入口を通じて高々1件",
 		"証跡の受領・初期化・次件の許可は呼出元",
 		claudeAssignment + "/assignment.json",
 		"共有 HOME（Claude Code の会話履歴・セッション・キャッシュ・設定・認証）",
