@@ -9,11 +9,14 @@ import (
 	"testing"
 )
 
-func TestWorkflowDispatchOptionsAreFixedJobTypes(t *testing.T) {
+func TestWorkflowDispatchJobTypeIsFreeStringWithoutOptions(t *testing.T) {
 	w := loadWorkflow(t)
 
-	if !reflect.DeepEqual(w.options, jobTypes) {
-		t.Errorf("job_type の選択肢 = %v; want %v", w.options, jobTypes)
+	if w.dispatchJobType != "string" {
+		t.Errorf("job_type の type = %q; want %q", w.dispatchJobType, "string")
+	}
+	if w.hasDispatchOptions {
+		t.Error("job_type に固定 options が残っている")
 	}
 }
 
@@ -78,7 +81,7 @@ func TestWorkflowStepsRunFixedScriptWithoutExpressions(t *testing.T) {
 }
 
 // TestWorkflowSubmitStepDependsOnAuthorize は送信ステップが認可の後にあり、if で既定の success() 条件を
-// 上書きしないこと、受け取るステップ出力が検証済みの2識別子だけであることを確認する。
+// 上書きしないこと、受け取るステップ出力が検証済みの3識別子だけであることを確認する。
 func TestWorkflowSubmitStepDependsOnAuthorize(t *testing.T) {
 	w := loadWorkflow(t)
 
@@ -97,7 +100,12 @@ func TestWorkflowSubmitStepDependsOnAuthorize(t *testing.T) {
 			outputs = append(outputs, expr)
 		}
 	}
-	if want := []string{"steps.authorize.outputs.job_type", "steps.authorize.outputs.issue_number"}; !reflect.DeepEqual(outputs, want) {
+	want := []string{
+		"steps.authorize.outputs.selector",
+		"steps.authorize.outputs.job_type",
+		"steps.authorize.outputs.issue_number",
+	}
+	if !reflect.DeepEqual(outputs, want) {
 		t.Errorf("送信ステップが使うステップ出力 = %v; want %v", outputs, want)
 	}
 }
@@ -120,13 +128,16 @@ func TestWorkflowEnvMatchesScriptInputs(t *testing.T) {
 			{"AR_INPUT_JOB_TYPE", "${{ inputs.job_type }}"},
 			{"AR_INPUT_ISSUE_NUMBER", "${{ inputs.issue_number }}"},
 			{"AGENT_RUNNER_ALLOWED_SENDER_IDS", "${{ vars.AGENT_RUNNER_ALLOWED_SENDER_IDS }}"},
+			{"AGENT_RUNNER_ROUTES_FILE", installedRoutesFile},
 		},
 		"Submit job": {
+			{"AR_SELECTOR", "${{ steps.authorize.outputs.selector }}"},
 			{"AR_JOB_TYPE", "${{ steps.authorize.outputs.job_type }}"},
 			{"AR_ISSUE_NUMBER", "${{ steps.authorize.outputs.issue_number }}"},
 			{"AR_EVENT_NAME", "${{ github.event_name }}"},
 			{"AR_REPOSITORY_ID", "${{ github.repository_id }}"},
 			{"AR_RUN_ID", "${{ github.run_id }}"},
+			{"AGENT_RUNNER_ROUTES_FILE", installedRoutesFile},
 			{"AGENT_RUNNER_BIN", installedBinary},
 			{"AGENT_RUNNER_PORT", templatePort},
 			{"AGENT_RUNNER_TOKEN", "${{ secrets.AGENT_RUNNER_TOKEN }}"},

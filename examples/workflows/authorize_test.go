@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-// jobTypes は D04 の固定 14 種別。製品側の一覧に依存しない独立した期待値として持つ。
+// jobTypes は既存の 14 種別（旧名互換の検証用）。製品側の一覧に依存しない独立した期待値として持つ。
 var jobTypes = []string{
 	"claude-pre-investigation", "claude-implementation-planning", "claude-plan-review", "claude-implementation",
 	"claude-code-review", "claude-integration-test", "claude-security-audit",
@@ -30,12 +30,12 @@ func decodePayload(t *testing.T, body []byte) map[string]any {
 	return payload
 }
 
-func wantPayload(jobType, issueNumber, eventName, runID string) map[string]any {
+func wantPayload(selector, jobType, issueNumber, eventName, runID string) map[string]any {
 	return map[string]any{
 		"type":           jobType,
 		"params":         map[string]any{"issue_number": issueNumber},
 		"workDir":        "issue-" + issueNumber,
-		"idempotencyKey": "gh:" + testRepositoryID + ":" + eventName + ":" + runID + ":" + jobType,
+		"idempotencyKey": "gh:" + testRepositoryID + ":" + eventName + ":" + runID + ":" + selector,
 	}
 }
 
@@ -73,10 +73,11 @@ func TestDispatchSubmitsEachJobTypeOnce(t *testing.T) {
 
 			result := runWorkflow(t, w, dispatchEvent(jobType, "42"), recv)
 
-			if result.outputs != "job_type="+jobType+"\nissue_number=42\n" {
-				t.Errorf("認可の出力 = %q", result.outputs)
+			wantOut := "selector=" + jobType + "\njob_type=" + jobType + "\nissue_number=42\n"
+			if result.outputs != wantOut {
+				t.Errorf("認可の出力 = %q; want %q", result.outputs, wantOut)
 			}
-			requireSubmittedOnce(t, result, recv, wantPayload(jobType, "42", "workflow_dispatch", testRunID))
+			requireSubmittedOnce(t, result, recv, wantPayload(jobType, jobType, "42", "workflow_dispatch", testRunID))
 		})
 	}
 }
@@ -89,10 +90,119 @@ func TestLabelSubmitsEachJobTypeOnce(t *testing.T) {
 
 			result := runWorkflow(t, w, labelEvent("agent:"+jobType, "1203"), recv)
 
-			if result.outputs != "job_type="+jobType+"\nissue_number=1203\n" {
-				t.Errorf("認可の出力 = %q", result.outputs)
+			wantOut := "selector=" + jobType + "\njob_type=" + jobType + "\nissue_number=1203\n"
+			if result.outputs != wantOut {
+				t.Errorf("認可の出力 = %q; want %q", result.outputs, wantOut)
 			}
-			requireSubmittedOnce(t, result, recv, wantPayload(jobType, "1203", "issues", testRunID))
+			requireSubmittedOnce(t, result, recv, wantPayload(jobType, jobType, "1203", "issues", testRunID))
+		})
+	}
+}
+
+func TestBothEntrancesMatchForDefaultOverrideAndLegacy(t *testing.T) {
+	w := loadWorkflow(t)
+	cases := []struct {
+		name     string
+		selector string
+		wantType string
+	}{
+		{"工程既定", "implementation", "claude-implementation"},
+		{"明示上書き", "implementation@codex-default", "codex-implementation"},
+		{"別工程既定", "code-review", "codex-code-review"},
+		{"別工程上書き", "code-review@claude-default", "claude-code-review"},
+		{"旧名", "codex-implementation", "codex-implementation"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/dispatch", func(t *testing.T) {
+			recv := newReceiver(t)
+			result := runWorkflow(t, w, dispatchEvent(tc.selector, "42"), recv)
+			requireSubmittedOnce(t, result, recv, wantPayload(tc.selector, tc.wantType, "42", "workflow_dispatch", testRunID))
+		})
+		t.Run(tc.name+"/label", func(t *testing.T) {
+			recv := newReceiver(t)
+			result := runWorkflow(t, w, labelEvent("agent:"+tc.selector, "42"), recv)
+			requireSubmittedOnce(t, result, recv, wantPayload(tc.selector, tc.wantType, "42", "issues", testRunID))
+		})
+	}
+}
+
+// TestFictionalCLITableAuthorizesBothEntrances は公式14種を一切含まない架空の CLI・profile 表で
+// 両入口が認可・送信でき、意図した具体 type が送られることを確認する（A04）。
+func TestFictionalCLITableAuthorizesBothEntrances(t *testing.T) {
+	w := loadWorkflow(t)
+	routes := writeRoutesFile(t, strings.Join([]string{
+		"stage-alpha\tacme-cli-stage-alpha",
+		"stage-alpha@turbo\tzeta-cli-stage-alpha-turbo",
+		"legacy-alpha\tacme-cli-stage-alpha",
+	}, "\n")+"\n")
+
+	cases := []struct {
+		selector string
+		wantType string
+	}{
+		{"stage-alpha", "acme-cli-stage-alpha"},
+		{"stage-alpha@turbo", "zeta-cli-stage-alpha-turbo"},
+		{"legacy-alpha", "acme-cli-stage-alpha"},
+	}
+	for _, tc := range cases {
+		t.Run("dispatch/"+tc.selector, func(t *testing.T) {
+			recv := newReceiver(t)
+			result := runWorkflowWithRoutes(t, w, dispatchEvent(tc.selector, "15"), recv, routes)
+			requireSubmittedOnce(t, result, recv, wantPayload(tc.selector, tc.wantType, "15", "workflow_dispatch", testRunID))
+		})
+		t.Run("label/"+tc.selector, func(t *testing.T) {
+			recv := newReceiver(t)
+			result := runWorkflowWithRoutes(t, w, labelEvent("agent:"+tc.selector, "15"), recv, routes)
+			requireSubmittedOnce(t, result, recv, wantPayload(tc.selector, tc.wantType, "15", "issues", testRunID))
+		})
+	}
+}
+
+// TestSwappingRoutesTableSwitchesAllowedSelectors はスクリプト・workflow を同一のまま表だけ交換し、
+// 両入口で旧 selector が拒否・送信ゼロとなり、新 selector が認可・送信されることを確認する（A04）。
+func TestSwappingRoutesTableSwitchesAllowedSelectors(t *testing.T) {
+	w := loadWorkflow(t)
+	tableA := writeRoutesFile(t, "alpha-task\trunner-one-alpha\nalpha-task@pro\trunner-two-alpha-pro\n")
+	tableB := writeRoutesFile(t, "beta-task\trunner-three-beta\nbeta-task@lite\trunner-four-beta-lite\n")
+
+	// 表 A で許可される selector が、表 B へ交換すると両入口で拒否される。
+	for _, ev := range []event{
+		dispatchEvent("alpha-task", "21"),
+		dispatchEvent("alpha-task@pro", "21"),
+		labelEvent("agent:alpha-task", "21"),
+		labelEvent("agent:alpha-task@pro", "21"),
+	} {
+		recvA := newReceiver(t)
+		resA := runWorkflowWithRoutes(t, w, ev, recvA, tableA)
+		if resA.authorize.code != 0 || !resA.submitted || resA.submit.code != 0 {
+			t.Fatalf("表 A で認可・送信に失敗: auth=%d submit=%v/%d", resA.authorize.code, resA.submitted, resA.submit.code)
+		}
+
+		recvB := newReceiver(t)
+		resB := runWorkflowWithRoutes(t, w, ev, recvB, tableB)
+		requireDenied(t, resB, recvB, "job_type")
+	}
+
+	// 表 B で新 selector が両入口から認可・送信される。
+	for _, tc := range []struct {
+		name string
+		ev   event
+		sel  string
+		typ  string
+	}{
+		{"dispatch既定", dispatchEvent("beta-task", "22"), "beta-task", "runner-three-beta"},
+		{"dispatch上書き", dispatchEvent("beta-task@lite", "22"), "beta-task@lite", "runner-four-beta-lite"},
+		{"label既定", labelEvent("agent:beta-task", "22"), "beta-task", "runner-three-beta"},
+		{"label上書き", labelEvent("agent:beta-task@lite", "22"), "beta-task@lite", "runner-four-beta-lite"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recv := newReceiver(t)
+			res := runWorkflowWithRoutes(t, w, tc.ev, recv, tableB)
+			wantEvent := "workflow_dispatch"
+			if strings.HasPrefix(tc.name, "label") {
+				wantEvent = "issues"
+			}
+			requireSubmittedOnce(t, res, recv, wantPayload(tc.sel, tc.typ, "22", wantEvent, testRunID))
 		})
 	}
 }
@@ -146,6 +256,7 @@ func TestDispatchDenied(t *testing.T) {
 		{"再実行者が元の起動者と異なる", ok.with(map[string]string{"github.triggering_actor": "other-human"}), "actor"},
 		{"未知の種別", dispatchEvent("claude-deploy", "42"), "job_type"},
 		{"種別の大小文字違い", dispatchEvent("Claude-implementation", "42"), "job_type"},
+		{"プロファイル名の大小文字違い", dispatchEvent("implementation@Codex-default", "42"), "job_type"},
 		{"種別の前後空白", dispatchEvent(" claude-implementation", "42"), "job_type"},
 		{"種別が空", dispatchEvent("", "42"), "job_type"},
 		{"Issue 番号が空", dispatchEvent("claude-implementation", ""), "issue_number"},
@@ -180,6 +291,45 @@ func TestLabelDenied(t *testing.T) {
 		{"Issue 番号の先頭ゼロ", labelEvent("agent:codex-code-review", "07"), "issue_number"},
 		{"Issue 番号が空", labelEvent("agent:codex-code-review", ""), "issue_number"},
 	})
+}
+
+func TestBrokenRoutesTableDeniedWithZeroSubmissions(t *testing.T) {
+	w := loadWorkflow(t)
+	missingPath := filepath.Join(t.TempDir(), "missing-routes.tsv")
+	dirPath := t.TempDir()
+
+	badContents := map[string]string{
+		"空ファイル":      "",
+		"空行を含む":      "alpha\trunner-a\n\nbeta\trunner-b\n",
+		"タブなし":       "alpha runner-a\n",
+		"タブ2個":       "alpha\trunner-a\textra\n",
+		"CRを含む":      "alpha\trunner-a\r\n",
+		"大文字を含む":     "Alpha\trunner-a\n",
+		"先頭ハイフン":     "-alpha\trunner-a\n",
+		"@が2個":       "alpha@p1@p2\trunner-a\n",
+		"重複selector": "alpha\trunner-a\nbeta\trunner-b\nalpha\trunner-c\n",
+	}
+
+	for name, content := range badContents {
+		t.Run(name, func(t *testing.T) {
+			path := writeRoutesFile(t, content)
+			for _, ev := range []event{dispatchEvent("alpha", "10"), labelEvent("agent:alpha", "10")} {
+				recv := newReceiver(t)
+				result := runWorkflowWithRoutes(t, w, ev, recv, path)
+				requireDenied(t, result, recv, "routes")
+			}
+		})
+	}
+	for name, path := range map[string]string{
+		"表欠損":      missingPath,
+		"ディレクトリ指定": dirPath,
+	} {
+		t.Run(name, func(t *testing.T) {
+			recv := newReceiver(t)
+			result := runWorkflowWithRoutes(t, w, dispatchEvent("alpha", "10"), recv, path)
+			requireDenied(t, result, recv, "routes")
+		})
+	}
 }
 
 func TestLabelDeniedForBrokenAllowlist(t *testing.T) {
@@ -234,7 +384,7 @@ func TestLabelAllowsWhitespaceSeparatedAllowlist(t *testing.T) {
 
 			result := runWorkflow(t, w, ev, recv)
 
-			requireSubmittedOnce(t, result, recv, wantPayload("claude-plan-review", "3", "issues", testRunID))
+			requireSubmittedOnce(t, result, recv, wantPayload("claude-plan-review", "claude-plan-review", "3", "issues", testRunID))
 		})
 	}
 }
@@ -296,6 +446,43 @@ func TestRerunResendsSameKeyAndContent(t *testing.T) {
 	}
 }
 
+// TestRerunAfterRouteChangeReturnsConflictWithSameKey は表切替で同一 selector の解決先が変わった場合、
+// Re-run で同一キー＋異なる type が送られ、409 で非ゼロ停止することを確認する。
+func TestRerunAfterRouteChangeReturnsConflictWithSameKey(t *testing.T) {
+	w := loadWorkflow(t)
+	routesBefore := writeRoutesFile(t, "implementation\tclaude-implementation\n")
+	routesAfter := writeRoutesFile(t, "implementation\tcodex-implementation\n")
+
+	recv := newReceiver(t,
+		acceptedResponse,
+		response{status: http.StatusConflict, body: `{"error":"idempotency_conflict"}`},
+	)
+	ev := dispatchEvent("implementation", "88")
+
+	first := runWorkflowWithRoutes(t, w, ev, recv, routesBefore)
+	rerun := runWorkflowWithRoutes(t, w, ev, recv, routesAfter)
+
+	if first.submit.code != 0 {
+		t.Fatalf("初回の送信 = %d; want 0", first.submit.code)
+	}
+	if rerun.authorize.code != 0 || !rerun.submitted || rerun.submit.code != 1 || rerun.submit.stderr != "idempotency_conflict\n" {
+		t.Fatalf("再実行 = auth=%d submitted=%v submit=%d/%q; want submit=1/idempotency_conflict",
+			rerun.authorize.code, rerun.submitted, rerun.submit.code, rerun.submit.stderr)
+	}
+	requests := recv.received()
+	if len(requests) != 2 {
+		t.Fatalf("受信件数 = %d; want 2", len(requests))
+	}
+	firstPayload := decodePayload(t, requests[0].body)
+	rerunPayload := decodePayload(t, requests[1].body)
+	if firstPayload["idempotencyKey"] != rerunPayload["idempotencyKey"] {
+		t.Errorf("冪等キーが変わった: %v vs %v", firstPayload["idempotencyKey"], rerunPayload["idempotencyKey"])
+	}
+	if firstPayload["type"] == rerunPayload["type"] {
+		t.Errorf("解決先が変わっていない: %v", rerunPayload["type"])
+	}
+}
+
 func TestNewRunUsesDifferentKey(t *testing.T) {
 	w := loadWorkflow(t)
 	recv := newReceiver(t)
@@ -308,7 +495,7 @@ func TestNewRunUsesDifferentKey(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("受信件数 = %d; want 2", len(requests))
 	}
-	if got := decodePayload(t, requests[1].body); !reflect.DeepEqual(got, wantPayload("claude-code-review", "64", "issues", "778")) {
+	if got := decodePayload(t, requests[1].body); !reflect.DeepEqual(got, wantPayload("claude-code-review", "claude-code-review", "64", "issues", "778")) {
 		t.Errorf("新しい run の本文 = %v", got)
 	}
 	if string(requests[0].body) == string(requests[1].body) {
@@ -371,17 +558,24 @@ func TestSubmitFailurePropagates(t *testing.T) {
 	}
 }
 
-// TestSubmitStepRevalidatesInputs は送信ステップが認可の出力や run 情報を再検証し、
+// TestSubmitStepRevalidatesInputs は送信ステップが認可の出力や routes.tsv の対応を再検証し、
 // 不正な値では submit を起動しないことを確認する。
 func TestSubmitStepRevalidatesInputs(t *testing.T) {
 	w := loadWorkflow(t)
 	submit := w.step(t, "Submit job")
-	valid := dispatchEvent("claude-implementation", "42").with(map[string]string{
+	routes := defaultRoutesFile(t)
+	valid := dispatchEvent("implementation", "42").with(map[string]string{
+		"steps.authorize.outputs.selector":     "implementation",
 		"steps.authorize.outputs.job_type":     "claude-implementation",
 		"steps.authorize.outputs.issue_number": "42",
 	})
 	for name, overrides := range map[string]map[string]string{
-		"未知の種別":       {"steps.authorize.outputs.job_type": "claude-deploy"},
+		"未知の selector": {"steps.authorize.outputs.selector": "deploy"},
+		"selector と type 不一致": {
+			"steps.authorize.outputs.selector": "implementation",
+			"steps.authorize.outputs.job_type": "codex-implementation",
+		},
+		"selector が空": {"steps.authorize.outputs.selector": ""},
 		"種別が空":        {"steps.authorize.outputs.job_type": ""},
 		"Issue 番号不正":  {"steps.authorize.outputs.issue_number": "042"},
 		"別イベント":       {"github.event_name": "pull_request_target"},
@@ -391,7 +585,7 @@ func TestSubmitStepRevalidatesInputs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			recv := newReceiver(t)
 
-			result := runStep(t, submit, resolveEnv(t, submit, valid.with(overrides), recv))
+			result := runStep(t, submit, resolveEnv(t, submit, valid.with(overrides), recv, routes))
 
 			if result.code != 2 || result.stdout != "" || result.stderr != "invalid_submission\n" {
 				t.Errorf("送信ステップ = %d/%q/%q; want 2/\"\"/\"invalid_submission\\n\"", result.code, result.stdout, result.stderr)
@@ -422,6 +616,19 @@ func TestScriptRejectsInvalidInvocation(t *testing.T) {
 		{"GITHUB_OUTPUT が相対パス", []string{"GITHUB_OUTPUT=out"}, []string{"authorize"}, "invalid_environment\n"},
 		{"submit の実体なし", []string{"GITHUB_OUTPUT=" + output}, []string{"submit"}, "invalid_environment\n"},
 		{"submit の実体が相対パス", []string{"AGENT_RUNNER_BIN=agent-runner"}, []string{"submit"}, "invalid_environment\n"},
+		{"routes.tsv が相対パス", []string{
+			"GITHUB_OUTPUT=" + output,
+			"AR_EVENT_NAME=workflow_dispatch",
+			"AR_REF=refs/heads/main",
+			"AR_ACTOR=octo-human",
+			"AR_ACTOR_ID=4242",
+			"AR_TRIGGERING_ACTOR=octo-human",
+			"AR_SENDER_TYPE=User",
+			"AR_SENDER_ID=4242",
+			"AR_INPUT_JOB_TYPE=implementation",
+			"AR_INPUT_ISSUE_NUMBER=42",
+			"AGENT_RUNNER_ROUTES_FILE=routes.tsv",
+		}, []string{"authorize"}, "invalid_environment\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
