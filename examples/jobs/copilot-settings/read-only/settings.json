@@ -1,0 +1,33 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "allowBypass": false,
+    "allowDevToolAccess": false,
+    "addCurrentWorkingDirectory": false,
+    "auth": {
+      "git": false,
+      "gh": false
+    },
+    "userPolicy": {
+      "network": {
+        "allowOutbound": false,
+        "allowLocalNetwork": false
+      },
+      "filesystem": {
+        "readonlyPaths": [
+          "<cwd>",
+          "<slot>/assignment",
+          "<trusted>"
+        ],
+        "readwritePaths": [],
+        "deniedPaths": [
+          "<cli-home>",
+          "<copilot-home>",
+          "<runner-private>",
+          "<managed-settings>",
+          "<slot>/tmp"
+        ]
+      }
+    }
+  }
+}
