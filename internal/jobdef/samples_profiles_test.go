@@ -45,7 +45,10 @@ func TestSampleProfileRoutes(t *testing.T) {
 		want = append(want, stage+"\t"+defaultCLI.jobType(stage))
 		for _, s := range cliSamples {
 			jobType := s.jobType(stage)
-			want = append(want, stage+"@"+s.cli+"\t"+jobType, jobType+"\t"+jobType)
+			want = append(want, stage+"@"+s.cli+"\t"+jobType)
+			if s == codexSample || s == claudeSample {
+				want = append(want, jobType+"\t"+jobType)
+			}
 			mustLookup(t, jobs, jobType)
 		}
 	}
@@ -63,13 +66,24 @@ func generateSampleProfiles(t *testing.T) string {
 		t.Fatal(err)
 	}
 	env := newSampleEnv(t, "codex")
-	claude := filepath.Join(filepath.Dir(env.executable), "claude")
-	if err := writeExecutable(claude); err != nil {
-		t.Fatal(err)
+	baseMarkers := 0
+	for _, s := range cliSamples {
+		env.executable = filepath.Join(env.root, "bin", s.cli)
+		if s != codexSample {
+			if err := writeExecutable(env.executable); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sub := substituteMarkers(t, data, s, env)
+		if sub.executable != 7 {
+			t.Fatalf("%s の executable マーカーは %d 件; want 7", s.cli, sub.executable)
+		}
+		baseMarkers += sub.baseDir
+		data = sub.data
 	}
-	data = substituteMarkers(t, data, codexSample, env).data
-	env.executable = claude
-	data = substituteMarkers(t, data, claudeSample, env).data
+	if baseMarkers != 21 {
+		t.Fatalf("baseDir マーカーは %d 件; want 21", baseMarkers)
+	}
 
 	config := filepath.Join(env.root, "profiles.json")
 	if err := os.WriteFile(config, data, 0o600); err != nil {
@@ -77,6 +91,9 @@ func generateSampleProfiles(t *testing.T) string {
 	}
 	candidate := filepath.Join(env.root, "candidate")
 	if err := profilegen.Generate(config, candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := profilegen.Check(config, candidate); err != nil {
 		t.Fatal(err)
 	}
 	return candidate
