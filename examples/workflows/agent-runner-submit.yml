@@ -6,40 +6,27 @@
 #   - agent-runner serve と同じホスト・同じユーザーで動く専用 self-hosted runner を使うこと。
 #     runs-on のラベルは配車条件でありアクセス制御ではない。信頼された workflow/ref だけに runner と
 #     Secret を割り当てる外側の管理設定（runner グループ・Secret の適用範囲など）を導入条件とする。
-#   - 下記の絶対パスへ、管理者だけが書込めるように配布バイナリと同じ版の認可スクリプトを設置すること。
+#   - 下記の絶対パスへ、管理者だけが書込めるように配布バイナリと同じ版の認可スクリプトと
+#     profilegen で生成・照合済みの routes.tsv（/opt/agent-runner/etc/routes.tsv）を設置すること。
 #   - リポジトリ変数 AGENT_RUNNER_ALLOWED_SENDER_IDS に、ラベル付与を許可する人間の GitHub 数値 ID を
 #     空白区切りで設定すること（未設定・空・不正な値があればラベル経由の投入はすべて拒否される）。
 #   - リポジトリ Secret AGENT_RUNNER_TOKEN に serve と同じトークンを設定すること。
 #
 # 入口:
-#   - workflow_dispatch: main 上でのみ、job_type（14 択）と issue_number を指定して手動起動する。
-#   - issues.labeled: 許可表の人間が agent:<job_type> ラベルを付与したときだけ投入する。
+#   - workflow_dispatch: main 上でのみ、job_type（selector 文字列）と issue_number を指定して手動起動する。
+#   - issues.labeled: 許可表の人間が agent:<selector> ラベルを付与したときだけ投入する。
 # 受付（201/200）の直後に終了し、ジョブの完了は待たない。409・通信失敗などは失敗として終了する。
-# 同じ run の Re-run は同じ冪等キー・同じ内容で再送され（200）、新しい起動・ラベル再付与は新しい run として別に受け付けられる。
+# 同じ run の Re-run は解決前の入力 selector で固定された冪等キーで再送され（200）、
+# 表切替で解決先の具体 type が変わった場合は 409 で停止する。新しい起動・ラベル再付与は新しい run として別に受け付けられる。
 name: agent-runner submit
 
 on:
   workflow_dispatch:
     inputs:
       job_type:
-        description: 投入する種別
+        description: 投入する種別または selector（例: implementation, implementation@codex-default）
         required: true
-        type: choice
-        options:
-          - claude-pre-investigation
-          - claude-implementation-planning
-          - claude-plan-review
-          - claude-implementation
-          - claude-code-review
-          - claude-integration-test
-          - claude-security-audit
-          - codex-pre-investigation
-          - codex-implementation-planning
-          - codex-plan-review
-          - codex-implementation
-          - codex-code-review
-          - codex-integration-test
-          - codex-security-audit
+        type: string
       issue_number:
         description: 対象の Issue 番号（先頭ゼロなしの正の十進数）
         required: true
@@ -76,17 +63,20 @@ jobs:
           AR_INPUT_JOB_TYPE: ${{ inputs.job_type }}
           AR_INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
           AGENT_RUNNER_ALLOWED_SENDER_IDS: ${{ vars.AGENT_RUNNER_ALLOWED_SENDER_IDS }}
+          AGENT_RUNNER_ROUTES_FILE: /opt/agent-runner/etc/routes.tsv
         run: exec /bin/sh /opt/agent-runner/libexec/agent-runner-authorize.sh authorize
 
       # 認可が成功した場合だけ実行される（既定の success() 条件）。トークンはこのステップだけに渡す。
       - name: Submit job
         shell: /bin/sh -eu {0}
         env:
+          AR_SELECTOR: ${{ steps.authorize.outputs.selector }}
           AR_JOB_TYPE: ${{ steps.authorize.outputs.job_type }}
           AR_ISSUE_NUMBER: ${{ steps.authorize.outputs.issue_number }}
           AR_EVENT_NAME: ${{ github.event_name }}
           AR_REPOSITORY_ID: ${{ github.repository_id }}
           AR_RUN_ID: ${{ github.run_id }}
+          AGENT_RUNNER_ROUTES_FILE: /opt/agent-runner/etc/routes.tsv
           AGENT_RUNNER_BIN: /opt/agent-runner/bin/agent-runner
           AGENT_RUNNER_PORT: '8080'
           AGENT_RUNNER_TOKEN: ${{ secrets.AGENT_RUNNER_TOKEN }}

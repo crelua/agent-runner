@@ -62,7 +62,7 @@ func TestCodexSamplesPrepareFixedInvocation(t *testing.T) {
 			if !inv.HasStdin {
 				t.Error("固定指示が標準入力で渡されない")
 			}
-			if want := []string{"--ask-for-approval", "never", "exec", "--sandbox", st.sandbox, "-"}; !slices.Equal(inv.Args, want) {
+			if want := []string{"--ask-for-approval", "never", "exec", "--sandbox", st.sandbox, "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high", "-"}; !slices.Equal(inv.Args, want) {
 				t.Errorf("argv = %q; want %q", inv.Args, want)
 			}
 		})
@@ -71,7 +71,7 @@ func TestCodexSamplesPrepareFixedInvocation(t *testing.T) {
 
 func TestCodexSamplesStdinStatesSlotAndReportRules(t *testing.T) {
 	common := []string{
-		"全14定義の全入口（dispatch・ラベル・Re-run・直接submit/HTTP）",
+		"全定義・全入口を通じて高々1件",
 		"1件専有",
 		"呼出元が当該実行の状態を初期化してから次件を許可する",
 		"共有HOME/CODEX_HOMEの履歴・セッション・キャッシュ・自動再開状態",

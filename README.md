@@ -4,11 +4,11 @@
 
 ## 使い方
 
-導入・運用の手順は [docs/usage.md](docs/usage.md) にまとめています。ビルド、5 つの環境変数、ジョブ定義（Claude Code・Codex CLI の各 7 工程）の配置、フォアグラウンド起動、API（`/healthz`・`/jobs`・`/jobs/{id}`・`/jobs/{id}/cancel`）と `agent-runner submit`、GitHub Actions の 2 つの入口（手動起動・ラベル付与）、macOS `launchd` での常駐、投入枠の運用、ファイアウォール・トークン・ログ・`RLIMIT_NOFILE` の運用事項を扱います。
+導入・運用の手順は [docs/usage.md](docs/usage.md) にまとめています。ビルド、5 つの環境変数、固定プロファイルと工程別ルートの設定、ジョブ定義と認可表の生成・照合、REQ-0003 からの移行、フォアグラウンド起動、API（`/healthz`・`/jobs`・`/jobs/{id}`・`/jobs/{id}/cancel`）と `agent-runner submit`、GitHub Actions の 2 つの入口（手動起動・ラベル付与）、macOS `launchd` での常駐、投入枠の運用、ファイアウォール・トークン・ログ・`RLIMIT_NOFILE` の運用事項を扱います。
 
 配布物（コピーして使う例）:
 
-- `examples/jobs/`: Claude Code・Codex CLI のジョブ定義
+- `examples/jobs/`: [公式プロファイル設定と CLI 別の生成サンプル](examples/jobs/README.md)
 - `examples/workflows/`: self-hosted runner 向けの投入ワークフローと認可スクリプト
 - `examples/launchd/`: macOS の LaunchAgent 例と起動ラッパー
 

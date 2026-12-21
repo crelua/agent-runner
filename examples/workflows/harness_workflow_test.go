@@ -29,9 +29,10 @@ const (
 	scriptFile   = "agent-runner-authorize.sh"
 
 	// テンプレートに書かれた導入先の固定値。テストでは実ファイル・実バイナリ・受信先へ置き換える。
-	installedScript = "/opt/agent-runner/libexec/agent-runner-authorize.sh"
-	installedBinary = "/opt/agent-runner/bin/agent-runner"
-	templatePort    = "8080"
+	installedScript     = "/opt/agent-runner/libexec/agent-runner-authorize.sh"
+	installedBinary     = "/opt/agent-runner/bin/agent-runner"
+	installedRoutesFile = "/opt/agent-runner/etc/routes.tsv"
+	templatePort        = "8080"
 
 	testToken = "test-only-workflow-token"
 	runWait   = 15 * time.Second
@@ -45,7 +46,7 @@ func TestMain(m *testing.M) {
 }
 
 func runTests(m *testing.M) int {
-	dir, err := os.MkdirTemp("", "agent-runner-g03-bin-")
+	dir, err := os.MkdirTemp("", "agent-runner-g04-bin-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "一時ディレクトリを作成できない:", err)
 		return 1
@@ -84,11 +85,12 @@ func (s workflowStep) envValue(key string) (string, bool) {
 	return "", false
 }
 
-// workflow はテンプレートの原文と、固定書式から読み取ったステップ・選択肢。
+// workflow はテンプレートの原文と、固定書式から読み取ったステップ・dispatch 入力定義。
 type workflow struct {
-	lines   []string
-	steps   []workflowStep
-	options []string
+	lines              []string
+	steps              []workflowStep
+	dispatchJobType    string
+	hasDispatchOptions bool
 }
 
 // step は名前でステップを探す。
@@ -118,7 +120,7 @@ func loadWorkflow(t *testing.T) workflow {
 		t.Fatalf("テンプレートを読めない: %v", err)
 	}
 	w := workflow{lines: strings.Split(string(data), "\n")}
-	w.options = readDispatchOptions(t, w.lines)
+	w.dispatchJobType, w.hasDispatchOptions = readDispatchJobType(t, w.lines)
 
 	start := indexOf(w.lines, "    steps:")
 	if start < 0 {
@@ -176,21 +178,26 @@ func setStepKey(t *testing.T, s *workflowStep, line string) bool {
 	return false
 }
 
-func readDispatchOptions(t *testing.T, lines []string) []string {
+func readDispatchJobType(t *testing.T, lines []string) (string, bool) {
 	t.Helper()
-	start := indexOf(lines, "        options:")
+	start := indexOf(lines, "      job_type:")
 	if start < 0 {
-		t.Fatal("job_type の options がない")
+		t.Fatal("workflow_dispatch.inputs.job_type がない")
 	}
-	var options []string
+	var jobType string
+	hasOptions := false
 	for _, line := range lines[start+1:] {
-		option, ok := strings.CutPrefix(line, "          - ")
-		if !ok {
+		if !strings.HasPrefix(line, "        ") {
 			break
 		}
-		options = append(options, option)
+		if v, ok := strings.CutPrefix(line, "        type: "); ok {
+			jobType = v
+		}
+		if line == "        options:" {
+			hasOptions = true
+		}
 	}
-	return options
+	return jobType, hasOptions
 }
 
 func indexOf(lines []string, want string) int {
@@ -282,6 +289,33 @@ func labelEvent(label, issueNumber string) event {
 	})
 }
 
+// writeRoutesFile はテスト用の一時ディレクトリに routes.tsv を書き出してパスを返す。
+func writeRoutesFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "routes.tsv")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("routes.tsv を作成できない: %v", err)
+	}
+	return path
+}
+
+// defaultRoutesFile は既存の 14 種別と工程既定・上書きを含むテスト用 routes.tsv を用意する。
+func defaultRoutesFile(t *testing.T) string {
+	t.Helper()
+	var b strings.Builder
+	for _, jt := range jobTypes {
+		b.WriteString(jt)
+		b.WriteByte('\t')
+		b.WriteString(jt)
+		b.WriteByte('\n')
+	}
+	b.WriteString("implementation\tclaude-implementation\n")
+	b.WriteString("implementation@codex-default\tcodex-implementation\n")
+	b.WriteString("code-review\tcodex-code-review\n")
+	b.WriteString("code-review@claude-default\tclaude-code-review\n")
+	return writeRoutesFile(t, b.String())
+}
+
 // receivedRequest は観測用受信先が受け取った1件の要求。
 type receivedRequest struct {
 	method, path, auth, contentType string
@@ -356,9 +390,14 @@ type runResult struct {
 	submit    stepResult
 }
 
-// runWorkflow はテンプレートの2ステップを Actions と同じ順で実行する。送信ステップは if を持たないため
-// （TestWorkflowSubmitStepDependsOnAuthorize で確認）、既定の success() に従い認可が成功した場合だけ実行する。
+// runWorkflow はデフォルトのテスト表でテンプレートの2ステップを実行する。
 func runWorkflow(t *testing.T, w workflow, ev event, recv *receiver) runResult {
+	t.Helper()
+	return runWorkflowWithRoutes(t, w, ev, recv, defaultRoutesFile(t))
+}
+
+// runWorkflowWithRoutes は指定した routes.tsv を使ってテンプレートの2ステップを Actions と同じ順で実行する。
+func runWorkflowWithRoutes(t *testing.T, w workflow, ev event, recv *receiver, routesFile string) runResult {
 	t.Helper()
 	var result runResult
 	outputFile := filepath.Join(t.TempDir(), "github_output")
@@ -367,7 +406,7 @@ func runWorkflow(t *testing.T, w workflow, ev event, recv *receiver) runResult {
 	}
 
 	auth := w.step(t, "Authorize event")
-	env := append(resolveEnv(t, auth, ev, recv), "GITHUB_OUTPUT="+outputFile)
+	env := append(resolveEnv(t, auth, ev, recv, routesFile), "GITHUB_OUTPUT="+outputFile)
 	result.authorize = runStep(t, auth, env)
 	outputs, err := os.ReadFile(outputFile)
 	if err != nil {
@@ -381,7 +420,7 @@ func runWorkflow(t *testing.T, w workflow, ev event, recv *receiver) runResult {
 	submitEvent := ev.with(parseOutputs(t, auth.id, result.outputs))
 	submit := w.step(t, "Submit job")
 	result.submitted = true
-	result.submit = runStep(t, submit, resolveEnv(t, submit, submitEvent, recv))
+	result.submit = runStep(t, submit, resolveEnv(t, submit, submitEvent, recv, routesFile))
 	return result
 }
 
@@ -402,9 +441,12 @@ func parseOutputs(t *testing.T, stepID, outputs string) map[string]string {
 
 // resolveEnv はステップの env を評価する。式は ev から、導入先固有の固定値はテスト用の実体へ置き換える。
 // 未知の式や固定値は失敗にし、テンプレートとテスト入力の対応漏れを防ぐ。
-func resolveEnv(t *testing.T, s workflowStep, ev event, recv *receiver) []string {
+func resolveEnv(t *testing.T, s workflowStep, ev event, recv *receiver, routesFile string) []string {
 	t.Helper()
-	literals := map[string]string{installedBinary: submitBinary}
+	literals := map[string]string{
+		installedBinary:     submitBinary,
+		installedRoutesFile: routesFile,
+	}
 	if recv != nil {
 		literals[templatePort] = recv.port
 	}

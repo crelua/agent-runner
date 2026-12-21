@@ -23,6 +23,7 @@ func TestSamplesDefineFourteenDistinctJobTypes(t *testing.T) {
 		for _, stage := range stages {
 			want = append(want, s.jobType(stage))
 		}
+		slices.Sort(want)
 		if !slices.Equal(keys, want) {
 			t.Errorf("%s の種別 = %v; want %v", s.file, keys, want)
 		}
@@ -204,6 +205,8 @@ func TestSamplesRejectInvalidPrepareInputs(t *testing.T) {
 	}{
 		{"missing_parameter", map[string]string{}, fixedWorkDir(sampleWorkDir), jobdef.ErrInvalidParams},
 		{"extra_parameter", map[string]string{"issue_number": sampleIssue, "path": "/tmp"}, fixedWorkDir(sampleWorkDir), jobdef.ErrInvalidParams},
+		{"model_override", map[string]string{"issue_number": sampleIssue, "model": "other"}, fixedWorkDir(sampleWorkDir), jobdef.ErrInvalidParams},
+		{"effort_override", map[string]string{"issue_number": sampleIssue, "effort": "low"}, fixedWorkDir(sampleWorkDir), jobdef.ErrInvalidParams},
 		{"renamed_parameter", map[string]string{"issue": sampleIssue}, fixedWorkDir(sampleWorkDir), jobdef.ErrInvalidParams},
 		{"nul_in_value", map[string]string{"issue_number": "4\x006"}, fixedWorkDir(sampleWorkDir), jobdef.ErrInvalidParams},
 		{"unprepared_worktree", issueParams(), fixedWorkDir("issue-47"), jobdef.ErrInvalidWorkDir},
