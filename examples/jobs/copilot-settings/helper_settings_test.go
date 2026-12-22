@@ -31,6 +31,7 @@ func readSettings(t *testing.T, template, root string, settings any) {
 	}
 	replacer := strings.NewReplacer(
 		"<cwd>", filepath.Join(root, "checkout"),
+		"<git-common-dir>", filepath.Join(root, "repo.git"),
 		"<slot>", filepath.Join(root, "slot"),
 		"<trusted>", filepath.Join(root, "trusted"),
 		"<cli-home>", filepath.Join(root, "cli-home"),
