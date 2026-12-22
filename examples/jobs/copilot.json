@@ -19,7 +19,7 @@
         "view",
         "bash",
         "--model",
-        "gpt-5.4",
+        "gpt-6.2-sol",
         "--reasoning-effort",
         "medium"
       ],
@@ -73,7 +73,7 @@
         "--allow-tool",
         "write",
         "--model",
-        "gpt-5.4",
+        "gpt-6.2-sol",
         "--reasoning-effort",
         "medium"
       ],
@@ -110,7 +110,7 @@
         "view",
         "bash",
         "--model",
-        "gpt-5.4",
+        "gpt-6.2-sol",
         "--reasoning-effort",
         "medium"
       ],
@@ -168,7 +168,7 @@
         "--deny-tool",
         "write(/ABSOLUTE/PATH/TO/WORKTREES/**)",
         "--model",
-        "gpt-5.4",
+        "gpt-6.2-sol",
         "--reasoning-effort",
         "medium"
       ],
@@ -209,7 +209,7 @@
         "--allow-tool",
         "shell(python3:*)",
         "--model",
-        "gpt-5.4",
+        "gpt-6.2-sol",
         "--reasoning-effort",
         "medium"
       ],
@@ -246,7 +246,7 @@
         "view",
         "bash",
         "--model",
-        "gpt-5.4",
+        "gpt-6.2-sol",
         "--reasoning-effort",
         "medium"
       ],
@@ -283,7 +283,7 @@
         "view",
         "bash",
         "--model",
-        "gpt-5.4",
+        "gpt-6.2-sol",
         "--reasoning-effort",
         "medium"
       ],

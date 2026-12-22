@@ -683,7 +683,7 @@
       "agent": "copilot",
       "args": [
         "--model",
-        "gpt-5.4",
+        "gpt-6.2-sol",
         "--reasoning-effort",
         "medium"
       ]
