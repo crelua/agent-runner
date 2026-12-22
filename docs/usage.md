@@ -58,9 +58,10 @@ cd agent-runner && CGO_ENABLED=0 go build -trimpath -o ./agent-runner ./cmd/agen
 | `AR_HOME` | サービス UID 専用の管理ディレクトリ | サービス UID、`0700` | `private/token`、`data/`、`logs/` |
 | `AR_CLI_HOME` | CLI 専用の HOME | サービス UID | ジョブの CLI に渡す `HOME`。私用の HOME と分ける |
 | `CODEX_HOME` | CLI 専用（Codex） | 管理者が保護 | Codex の `config.toml` と CLI 認証（[§4.5](#45-codex-cli-の導入前提)） |
+| `COPILOT_HOME`・`COPILOT_CACHE_HOME` | CLI 専用（Copilot） | 実行時の状態はサービス UID、`settings.json` は管理者が保護 | Copilot の工程別 `settings.json`・セッション履歴と、キャッシュ（[§4.9](#49-github-copilot-cli-の導入前提)） |
 | `AR_WORKTREES` | 対象リポジトリ専用の Worktree 置き場 | サービス UID | 定義の `baseDir`。直下に `issue-<番号>` の Worktree を人間が事前に用意する |
 | `AR_SLOT` | 投入枠のルート | 呼出元が管理 | `assignment/`（読取専用の割当資料）と `tmp/`（実装・結合用の空の一時領域） |
-| `AR_TRUSTED` | 信頼済みの読取専用ルート | 管理者所有 | `development-workflow/`（計画検証器）と `gomodcache/` |
+| `AR_TRUSTED` | 信頼済みの読取専用ルート | 管理者所有 | `development-workflow/`（計画検証器）と `gomodcache/`。Copilot を Linux で使う場合は、隔離内から読めるツールの配置先にもなる（[§4.9](#49-github-copilot-cli-の導入前提)） |
 | `AR_PATH` | 管理 PATH | 管理者所有のディレクトリだけ | ジョブの CLI に渡す `PATH`（[§4.6](#46-cli-の実体と管理-path)） |
 
 管理者は配備用の正本・検証済み候補・旧版を保護した領域で管理する。正本、配備した `jobs.json`・`routes.tsv`・認可スクリプト・バイナリは、実体とすべての親ディレクトリの所有者、モード、ACL を確認し、サービス UID や Worktree・runner のジョブから書込みや置換ができないようにする。サービス UID には稼働に必要な読取・実行・ディレクトリ通過だけを許す（例として、ホスト側の設定ファイルは管理者所有の `0640`、`etc/` は `0750` とし、サービス UID が属する配備用グループには読取・通過を許す）。`baseDir`・`executable` とそれぞれの親ディレクトリは、他の OS ユーザーから書き込めないようにする（`REQ-0002-RISK-02`）。この書込分離を確認できない構成では投入を有効にしない。
@@ -104,16 +105,25 @@ openssl rand -hex 32 > "$AR_HOME/private/token.new" && mv "$AR_HOME/private/toke
 | `profiles.json` | 管理者の編集正本 |
 | `jobs.json` | 全許可組を含む統合生成物。`serve` が `AGENT_RUNNER_CONFIG` から 1 ファイルだけ読む |
 | `routes.tsv` | 同じ正本から生成する Actions 用認可表。1 行につきセレクター、タブ、具体 type、LF。固定配備先は `/opt/agent-runner/etc/routes.tsv` |
-| `examples/jobs/{claude,codex}.json` | 旧配布パスを維持した agent 別の生成投影。`-agent claude` / `-agent codex` で得られる jobs のみのサンプル。単体利用でも導入先の正本から生成する。Actions と組み合わせるときは使用する CLI だけを正本に残し、統合生成で jobs と認可表を対にする |
+| `examples/jobs/{claude,codex,copilot}.json` | agent 別の生成投影（`claude.json`・`codex.json` は旧配布パスを維持）。`-agent claude` / `-agent codex` / `-agent copilot` で得られる jobs のみのサンプル。単体利用でも導入先の正本から生成する。Actions と組み合わせるときは使用する CLI だけを正本に残し、統合生成で jobs と認可表を対にする |
 
-**静的クロス構成の例**。配布設定では実装の既定が Codex、計画レビューとコードレビューの既定が Claude、その他の工程の既定が Codex である。両 CLI を許可しているので、次の入力が同じ表で解決される。
+**静的クロス構成の例**。配布設定では実装の既定が Codex、計画レビューとコードレビューの既定が Claude、その他の工程の既定が Codex である。Copilot は 7 工程とも明示指定（`工程@copilot`）だけを許可し、既定と旧名には登録していない。3 つの CLI を許可しているので、次の入力が同じ表で解決される。
 
 | セレクター | 選ばれる具体 type |
 |---|---|
 | `implementation` | `codex-implementation` |
 | `code-review` | `claude-code-review` |
 | `implementation@claude` | `claude-implementation` |
+| `code-review@copilot` | `copilot-code-review` |
 | `codex-code-review`（旧名） | `codex-code-review` |
+
+**レビュー工程の既定だけを Copilot にする例**。[§12](#12-導入先で確認する事項未検証事項) の確認を終えた導入先では、正本の `routes.code-review.default` を `claude` から `copilot` に変える。編集はこの 1 か所だけで、§4.3 で生成した認可表の差分は次の 1 行になる。`jobs.json` は変わらない。
+
+| セレクター | 変更前 | 変更後 |
+|---|---|---|
+| `code-review` | `claude-code-review` | `copilot-code-review` |
+
+計画レビューを含む他工程の既定、`code-review@claude` などの明示指定、旧名は変わらない。差分がこの 1 行以外に及ぶ候補は配備しない。元に戻すときは `default` を `claude` に戻して再生成する。変更も復旧も [§11.1](#111-設定の更新と-req-0003-からの移行) の手順で切り替える。
 
 ### 4.2 導入先の正本を準備する
 
@@ -123,11 +133,21 @@ openssl rand -hex 32 > "$AR_HOME/private/token.new" && mv "$AR_HOME/private/toke
 |---|---|
 | `/ABSOLUTE/PATH/TO/claude` | Claude Code の実行ファイル |
 | `/ABSOLUTE/PATH/TO/codex` | Codex CLI の実行ファイル |
+| `/ABSOLUTE/PATH/TO/copilot` | GitHub Copilot CLI のネイティブ実行ファイル（[§4.9](#49-github-copilot-cli-の導入前提)） |
 | `/ABSOLUTE/PATH/TO/WORKTREES` | `AR_WORKTREES` |
 | `/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT` | `AR_SLOT` |
 | `/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED` | `AR_TRUSTED` |
 
-片方だけを導入する場合は、各工程の `default` を利用するプロファイルにそろえ、利用しない `allow`・`legacy` の項目、そのプロファイルと agent を正本から取り除く。工程の一部だけを配備する場合も、許可組から到達しない工程ベースと未使用のプロファイル・agent を取り除く。CLI の版・固定引数・認証・権限の前提は [配布プロファイルの実測範囲](../examples/jobs/README.md) と §4.4〜§4.7 を確認する。
+一部の CLI だけを導入する場合は、各工程の `default` を利用するプロファイルにそろえ、利用しない `allow`・`legacy` の項目、そのプロファイルと agent を正本から取り除く。工程の一部だけを配備する場合も、許可組から到達しない工程ベースと未使用のプロファイル・agent を取り除く。CLI の版・固定引数・認証・権限の前提は [配布プロファイルの実測範囲](../examples/jobs/README.md) と §4.4〜§4.7・§4.9 を確認する。
+
+**Copilot を導入しない・有効化を保留する場合**は、次の順で取り除く。
+
+1. **既定を戻す（全除去・部分除去に共通）**: 取り除く工程のうち、`default` が `copilot` のものを、`allow` に残す別のプロファイルへ戻す（配布時の `code-review` なら `claude`）。Copilot を参照する `legacy` を独自に加えていた場合は、その項目も取り除く。
+2. **参照と定義を取り除く**:
+   - 全工程から除く場合は、全工程の `allow` の `copilot` と、`profiles.copilot`・`agents.copilot` を取り除く。
+   - 工程の一部だけを除く場合は、その工程の `allow` の `copilot` と `agents.copilot.stages[工程]` を対で取り除く。
+
+該当する編集が欠けた正本は、生成時に拒否される。配布時の既定と旧名を維持している場合は、どちらも Copilot を参照していないため、手順 2 以外の編集は要らない。この場合に全工程から除くと、生成される認可表と定義は、Copilot を追加する前の配布設定から同じパスで生成したものと一致する。
 
 ### 4.3 非稼働の場所で生成・照合する
 
@@ -193,10 +213,13 @@ GOTELEMETRY = "off"
 |---|---|
 | 全工程 | `git`、`grep`・`cat`・`ls`・`sha256sum` などの読取用標準コマンド（Codex は `rg` も使う） |
 | Linux の Claude | `bwrap`、`socat` |
+| Linux の Copilot | `bwrap`（0.5.0 以上） |
 | 計画の検証（plan-review・implementation-planning） | `python3`（`jsonschema` 4.x を導入済み。CI は 4.23.0） |
-| 実装・結合 | Go `1.27.5`、`golangci-lint` `2.16.0`（Go 1.27.5 でビルド） |
+| 実装・結合 | Go `1.27.5`、`golangci-lint` `2.16.0`（Go 1.27.5 でビルド）。Copilot の cgo ビルドと `-race` には C ツールチェーンとヘッダーも要る |
 
-- **計画検証器の配置**: `AR_TRUSTED/development-workflow/` に、基準 SHA の `tools/development-workflow/scripts/` と `tools/development-workflow/schemas/` を**ディレクトリ構成ごと**コピーする。`validate-plan.py` は自分の位置から `../schemas/plan.schema.json` を読むため、`scripts/` だけを置くと動かない。`claude-plan-review` は次の固定コマンドだけを許可している。`python3 -I` はユーザーの site-packages を読まないため、`jsonschema` は管理 PATH 上の `python3` 自身の環境（システムまたは venv）に入れる。
+- Copilot では、管理 PATH から解決できることに加えて、サンドボックスの内側から読めることが必要である。配置の条件は [§4.9](#49-github-copilot-cli-の導入前提) に示す。
+
+- **計画検証器の配置**: `AR_TRUSTED/development-workflow/` に、基準 SHA の `tools/development-workflow/scripts/` と `tools/development-workflow/schemas/` を**ディレクトリ構成ごと**コピーする。`validate-plan.py` は自分の位置から `../schemas/plan.schema.json` を読むため、`scripts/` だけを置くと動かない。`claude-plan-review` は次の固定コマンドだけを許可し、`copilot-plan-review` も固定指示で同じコマンドを使う（許可規則の粒度は [§4.9](#49-github-copilot-cli-の導入前提)）。`python3 -I` はユーザーの site-packages を読まないため、`jsonschema` は管理 PATH 上の `python3` 自身の環境（システムまたは venv）に入れる。
 
 ```text
 python3 -I AR_TRUSTED/development-workflow/scripts/validate-plan.py AR_SLOT/assignment/plan.json
@@ -208,15 +231,15 @@ python3 -I AR_TRUSTED/development-workflow/scripts/validate-plan.py AR_SLOT/assi
 
 ジョブは外部通信、GitHub の認証・登録・Push、Git 管理情報の変更を行わない（CLI 自身のモデル認証・推論の通信は別）。Issue・PR への登録、commit・Push・子 PR、オンラインの検証は、すべて呼出元が行う。
 
-| 工程 | Claude（`--tools` と許可規則） | Codex | 書込先 | ジョブ内で行うこと | 呼出元が行うこと |
-|---|---|---|---|---|---|
-| pre-investigation | Read,Bash（読取専用コマンドだけ） | read-only | なし | 固定した git 差分・履歴と検索による参照調査 → 事前調査報告 | 外部一次資料・追加実測、調査 Issue への登録と読戻し |
-| implementation-planning | Read,Bash（読取専用コマンドだけ） | read-only | なし | 計画 JSON 案の作成。Claude は検証器・SHA 計算が**未実施・呼出元へ**（`判定: ESCALATE`）。Codex は検証器を実行できる範囲で実行 | 原文の切り出し、検証と SHA-256 計算、旧版保全、計画 Issue への登録 |
-| plan-review | Read,Bash＋検証器の固定コマンド | read-only | なし | `plan.json` の SHA-256・revision 照合、検証器、依存・受入対応の確認 → レビュー報告 | 親 PR への排他的な登録と読戻し、人間判断 |
-| implementation | Read,Edit,Bash＋`go list`/`go build`/`CGO_ENABLED=0 go build`/`go test -race`/`golangci-lint config verify`/`golangci-lint run`（すべて `./...` 固定） | workspace-write | 割当 Worktree と `AR_SLOT/tmp` | 割当範囲の編集、オフラインで可能な検証 → 差分と実装報告案 | 差分の確認、commit・Push・子 PR、担当 Issue への登録、オンライン検証・CI |
-| code-review | Read,Bash（読取専用コマンドだけ） | read-only | なし | 固定 SHA 間の差分確認 → レビュー報告 | 不足する再ビルド・実機検証、子 PR への登録と読戻し |
-| integration-test | Read,Edit,Bash＋`go list`/`go build`/`CGO_ENABLED=0 go build`/`go test -race`/`golangci-lint run`/`go test -race -overlay AR_SLOT/tmp/overlay.json ./...`。Edit は `AR_SLOT/tmp` だけ | workspace-write | `AR_SLOT/tmp` だけ（両 CLI とも、統合 SHA の製品ツリーと Git 管理情報は OS で読取専用にする） | 一時領域でのケース作成、ビルド・既存/結合テスト | 実 runner・実アカウント・OS 固有の確認、結合 Issue への登録、親 PR 集約、人間の受入 |
-| security-audit | Read,Bash（読取専用コマンドだけ） | read-only | なし | 公開面と権限の防御的な点検、読取専用の静的検査 → 監査報告 | 同じ SHA の `security.yml`（govulncheck）確認、報告の登録、是正の起票、人間判断 |
+| 工程 | Claude（`--tools` と許可規則） | Codex | Copilot（`--available-tools` と許可規則） | 書込先 | ジョブ内で行うこと | 呼出元が行うこと |
+|---|---|---|---|---|---|---|
+| pre-investigation | Read,Bash（読取専用コマンドだけ） | read-only | view,bash（CLI が読取専用と判定するコマンド） | なし | 固定した git 差分・履歴と検索による参照調査 → 事前調査報告 | 外部一次資料・追加実測、調査 Issue への登録と読戻し |
+| implementation-planning | Read,Bash（読取専用コマンドだけ） | read-only | view,bash（CLI が読取専用と判定するコマンド） | なし | 計画 JSON 案の作成。Claude と Copilot は検証器・SHA 計算が**未実施・呼出元へ**（`判定: ESCALATE`）。Codex は検証器を実行できる範囲で実行 | 原文の切り出し、検証と SHA-256 計算、旧版保全、計画 Issue への登録 |
+| plan-review | Read,Bash＋検証器の固定コマンド | read-only | view,bash（CLI が読取専用と判定するコマンド）＋`shell(python3:*)` | なし | `plan.json` の SHA-256・revision 照合、検証器、依存・受入対応の確認 → レビュー報告 | 親 PR への排他的な登録と読戻し、人間判断 |
+| implementation | Read,Edit,Bash＋`go list`/`go build`/`CGO_ENABLED=0 go build`/`go test -race`/`golangci-lint config verify`/`golangci-lint run`（すべて `./...` 固定） | workspace-write | view,bash,apply_patch＋`shell(go:*)`・`shell(golangci-lint:*)` | 割当 Worktree と `AR_SLOT/tmp` | 割当範囲の編集、オフラインで可能な検証 → 差分と実装報告案 | 差分の確認、commit・Push・子 PR、担当 Issue への登録、オンライン検証・CI |
+| code-review | Read,Bash（読取専用コマンドだけ） | read-only | view,bash（CLI が読取専用と判定するコマンド） | なし | 固定 SHA 間の差分確認 → レビュー報告 | 不足する再ビルド・実機検証、子 PR への登録と読戻し |
+| integration-test | Read,Edit,Bash＋`go list`/`go build`/`CGO_ENABLED=0 go build`/`go test -race`/`golangci-lint run`/`go test -race -overlay AR_SLOT/tmp/overlay.json ./...`。Edit は `AR_SLOT/tmp` だけ | workspace-write | view,bash,apply_patch＋`shell(go:*)`・`shell(golangci-lint:*)`。apply_patch は `AR_SLOT/tmp` だけ | `AR_SLOT/tmp` だけ（どの CLI でも、統合 SHA の製品ツリーと Git 管理情報は OS で読取専用にする） | 一時領域でのケース作成、ビルド・既存/結合テスト | 実 runner・実アカウント・OS 固有の確認、結合 Issue への登録、親 PR 集約、人間の受入 |
+| security-audit | Read,Bash（読取専用コマンドだけ） | read-only | view,bash（CLI が読取専用と判定するコマンド） | なし | 公開面と権限の防御的な点検、読取専用の静的検査 → 監査報告 | 同じ SHA の `security.yml`（govulncheck）確認、報告の登録、是正の起票、人間判断 |
 
 呼出元が投入前に割当資料へ用意する入力は、工程ごとに次のとおりである。
 
@@ -258,6 +281,65 @@ python3 -I AR_TRUSTED/development-workflow/scripts/validate-plan.py AR_SLOT/assi
 
 どちらの変更も §4.3 で一式を生成・照合し、実行ファイル・固定 argv・認証と実効境界を隔離枠で確認してから §11.1 で切り替える。Actions の workflow や認可スクリプトに CLI 名・モデル名を追加する必要はない。
 
+### 4.9 GitHub Copilot CLI の導入前提
+
+`copilot-*` は、[§12](#12-導入先で確認する事項未検証事項) の Copilot の項目を導入先で確認するまで有効にしない。確認できない間は [§4.2](#42-導入先の正本を準備する) に従って正本から取り除く。
+
+**実体と固定 argv**
+
+- 対象は GitHub Copilot CLI `1.0.129` のネイティブ実行ファイルである。npm の `@github/copilot` が置く `copilot` は Node.js のローダーなので、`@github/copilot-<os>-<arch>` に含まれる実体を `executable` に絶対パスで指定し、`--version` で版を確かめる。
+- 全 7 定義が `--sandbox --no-ask-user --no-auto-update --disallow-temp-dir --disable-builtin-mcps --sync-session=off --disable-client-telemetry --no-custom-instructions --secret-env-vars=COPILOT_GITHUB_TOKEN` を固定する。指示は stdin だけで渡す（`-p` を付けると stdin が読まれない）。セッションの再開、フォルダーの信頼登録、MCP の追加、全許可のオプションは使わない。
+- モデル `gpt-5.4`・推論レベル `medium` はサンプル値である。このモデルで提供される編集ツールは `apply_patch` で、`create`・`edit` は提供されない。モデルを替えるときは、提供される編集ツールも確認し直す。
+- **`shell(<cmd>:*)` の粒度の制約**: 許可規則は第 1 サブコマンドまでしか区別しない。`shell(go:*)` は `go` の全サブコマンドを、`shell(python3:*)` は検証器以外の Python 実行も許す。固定コマンドへの限定は stdin の指示によるもので、強制ではない。実効範囲はサンドボックスと OS の権限で抑える。
+
+**認証と環境**
+
+- `envAllow` は `HOME`・`PATH`・`COPILOT_HOME`・`COPILOT_CACHE_HOME`・`COPILOT_DISABLE_LOGIN_SHELL_ENV`・`COPILOT_GITHUB_TOKEN` の 6 つ。`serve` を起動する環境にすべて設定する（[§5.2](#52-起動)）。未設定の変数はエラーにならず、子に渡らないだけなので、投入前に 6 つとも設定済みであることと、`COPILOT_DISABLE_LOGIN_SHELL_ENV` が `1` であることを照合する。
+- `COPILOT_GITHUB_TOKEN` には、権限を最小にした fine-grained PAT を使う。classic PAT（`ghp_`）は CLI が拒否する。必要な権限の範囲は未確認なので、導入時に公式資料と実認証で確かめる。
+- この認証は**フォアグラウンド起動だけ**で使う。配布の LaunchAgent には鍵を渡す手段がない（[§9.1](#91-配置)）。
+- `TMPDIR` を `envAllow` や管理設定の `env` に加えない。渡した場所がサンドボックスから書込可になり、内容も残る。
+- Go・lint の環境は管理設定の `env` が子に渡す。`envAllow` や argv には加えない。
+
+**工程別の管理設定**
+
+サンドボックスの方針は `COPILOT_HOME/settings.json` だけから供給する。[管理設定テンプレート](../examples/jobs/copilot-settings/README.md) を、予約した具体 type に応じて選ぶ。
+
+| 具体 type | テンプレート | 読取専用 | 読書き | `env` |
+|---|---|---|---|---|
+| `copilot-pre-investigation`・`copilot-implementation-planning`・`copilot-plan-review`・`copilot-code-review`・`copilot-security-audit` | `read-only` | 割当 Worktree、`AR_SLOT/assignment`、`AR_TRUSTED`、Git 共通ディレクトリ | なし | なし |
+| `copilot-implementation` | `implementation` | `AR_SLOT/assignment`、`AR_TRUSTED`、Git 共通ディレクトリ、`/usr/include` | 割当 Worktree（`.git` を除く）、`AR_SLOT/tmp` | Go の 8 項目 |
+| `copilot-integration-test` | `integration-test` | 割当 Worktree、`AR_SLOT/assignment`、`AR_TRUSTED`、Git 共通ディレクトリ、`/usr/include` | `AR_SLOT/tmp` | Go の 8 項目 |
+
+- 書込 2 工程の `apply_patch` の許可先は「読書き」の列と同じである。Git 管理情報、`AR_SLOT/assignment`、`AR_TRUSTED` への書込みは拒否する。結合では割当 Worktree への書込みも拒否する。
+- Go の 8 項目は `GOCACHE=AR_SLOT/tmp/go-build`、`GOTMPDIR=AR_SLOT/tmp`、`GOLANGCI_LINT_CACHE=AR_SLOT/tmp/golangci-lint`、`GOMODCACHE=AR_TRUSTED/gomodcache`、`GOFLAGS=-mod=readonly`、`GOPROXY=off`、`GOTOOLCHAIN=local`、`GOTELEMETRY=off` である。
+- **例外（CLI のセッション一時領域）**: CLI はセッションごとに一時領域（Linux で `/tmp/copilot-<uuid>/` 相当）を作る。ここは読取工程を含む全工程で書込可能で、終了後もホストに残り得る。回収は [§8.7](#87-copilot-のジョブで加える手順) で行う。
+- サンドボックスが OS で隔離するのはシェルのコマンドだけである。組込みの `view`・`apply_patch` は CLI の権限判定に従うため、同じ境界を OS の所有者・モード・配置でも確保する。
+
+**配備時の照合**
+
+管理設定は割当 Worktree のパスを含むため、Copilot のジョブごとに展開と照合を行う。待機・実行中・未受領のジョブがなく、`serve` を停止した状態で、管理者が次を確かめる。**1 つでも不成立または確認不能なら、配備と投入を保留する。**
+
+1. **工程の一致**: 予約した具体 type、割当資料の `jobType`、選んだテンプレートが上の表のとおり対応する。工程別の `env` と方針が、テンプレートを展開した期待値と一致する。設定の欠落や別工程の設定の残留は不一致として扱う。
+2. **パスの展開**: `<…>` をすべて絶対実パスに置き換える。パスに `$` や glob メタ文字（`*`・`?`・`[` など）が含まれる場合は、エスケープで回避せず配備を保留する。CLI がパス項目の `$VAR` や glob を解釈するためである。[§3.1](#31-配置例) の文字制限を守り、次のコマンドの終了コードを確かめる。`1` なら該当なし、`0` なら該当ありで配備を保留する。`2` 以上はファイルの欠落や読取り失敗なので、出力が空でも確認不能として保留する。`[` は JSON の配列と区別できないため、パスの値を個別に見る。
+
+   ```bash
+   grep -n '[$*?<>]' "$COPILOT_HOME/settings.json"; echo "exit=$?"
+   ```
+
+3. **Git 共通ディレクトリ**: 割当 Worktree で次を実行し、出力の実パスが割当先リポジトリのものと一致することを確かめて `<git-common-dir>` に使う。親リポジトリの作業ツリーや他のリポジトリは許可しない。
+
+   ```bash
+   git -C "$AR_WORKTREES/issue-48" rev-parse --path-format=absolute --git-common-dir
+   ```
+
+4. **履歴の読取範囲**: 7 工程とも対象リポジトリの Git 履歴全体を読める。全履歴を読ませてよい割当だけを投入する。
+5. **Git 設定の認証情報**: Git 共通ディレクトリ内の `config`（Worktree 別設定を使う場合は `config.worktree` も）に、リモート URL への埋込みや `http.<url>.extraheader` などの認証情報がないことを確かめる。認証情報がある場合と、ないことを確認できない場合は投入を保留する。記録には確認結果だけを残し、値を転記しない。
+6. **書込みの保護**: Git 共通ディレクトリ・個別の gitdir・Worktree の `.git` ファイル、`AR_SLOT/assignment`、`AR_TRUSTED`、結合の割当 Worktree が、CLI と OS の両方で書込み・置換できない。許可先と拒否先のパスが重ならず、リンク経由でも保護先に届かない。
+7. **設定の保護**: `settings.json` の内容、リンク先、全親ディレクトリの所有者・モード・ACL を確かめる。ファイルやリンク先を管理者所有にするだけでは、親が書込可のときに置換を防げない。
+8. **ツールの可視性**: `allowDevToolAccess` は `false` のままにする。Linux の実測では、隔離内から `/usr/local` が見えず、そこに置いた Go と `python3` は動かなかった。Go・`golangci-lint`・`python3` は、システムの標準領域か `AR_TRUSTED` 配下に置く。`python3` は `-I` でも `jsonschema` 4.x を読めること、書込 2 工程は `/usr/include` のヘッダーと C ツールチェーンを使えることを、隔離内で確かめる。
+
+`AR_TRUSTED` は管理者所有で、全 7 工程から読める。公開してよい承認済みの資材だけを置き、認証情報を含めない。計画レビューは [§4.6](#46-cli-の実体と管理-path) の固定配置の検証器とスキーマを共用し、このジョブだけが `--add-dir AR_TRUSTED` を持つ。
+
 ## 5. 起動・停止（フォアグラウンド）
 
 ### 5.1 環境変数
@@ -272,7 +354,7 @@ python3 -I AR_TRUSTED/development-workflow/scripts/validate-plan.py AR_SLOT/assi
 
 `submit` が使うのは `AGENT_RUNNER_ADDR`・`AGENT_RUNNER_PORT`・`AGENT_RUNNER_TOKEN` だけである。設定に誤りがあると `serve` は `startup_failed`（`reason: invalid_config`、`item` に変数名）を出して終了する。値は出力しない。
 
-ジョブの子プロセスに渡る環境は各定義の `envAllow` だけである。`AGENT_RUNNER_` で始まる変数は子に渡らない。CLI 用の `HOME`・`PATH`・`CODEX_HOME`・`ANTHROPIC_API_KEY` は `serve` の環境に設定しておく（[§4.4](#44-claude-code-の導入前提)・[§4.5](#45-codex-cli-の導入前提)）。
+ジョブの子プロセスに渡る環境は各定義の `envAllow` だけである。`AGENT_RUNNER_` で始まる変数は子に渡らない。CLI 用の `HOME`・`PATH`・`CODEX_HOME`・`ANTHROPIC_API_KEY`・`COPILOT_*` は `serve` の環境に設定しておく（[§4.4](#44-claude-code-の導入前提)・[§4.5](#45-codex-cli-の導入前提)・[§4.9](#49-github-copilot-cli-の導入前提)）。
 
 ### 5.2 起動
 
@@ -288,6 +370,7 @@ python3 -I AR_TRUSTED/development-workflow/scripts/validate-plan.py AR_SLOT/assi
 ```
 
 - `claude-*` を使う場合は、`exec` の前に保護したファイルから `IFS= read -r ANTHROPIC_API_KEY < 鍵ファイル && export ANTHROPIC_API_KEY` で鍵を設定する（値を引数に書かない）。
+- `copilot-*` を使う場合は、`exec` の前に `export COPILOT_HOME="$COPILOT_HOME" COPILOT_CACHE_HOME="$COPILOT_CACHE_HOME" COPILOT_DISABLE_LOGIN_SHELL_ENV=1` を加え、`COPILOT_GITHUB_TOKEN` も同じ方法で保護したファイルから読み込む。
 - 起動に成功すると、標準エラーに JSON ログ `serve_started` が出る。ログはすべて標準エラーへの構造化ログであり、保存は親（端末・launchd・systemd）が行う。
 - 起動時に前回の `running` が残っていれば `failed`（`errorCode: interrupted`）に確定し、`jobs_recovered` を出す。自動で再実行はしない（[§11.3](#113-強制終了後の復旧)）。
 
@@ -490,7 +573,7 @@ gh issue edit 48 --add-label agent:code-review
 
 ## 8. 投入枠と呼出元の受領（1 件専有の運用）
 
-配布構成では、CLI 専用 HOME・`CODEX_HOME`・`AR_SLOT` を固定パスで使う。前のジョブの一時物や CLI の履歴が次のジョブから見えないように、**全定義・全入口を通じて、待機・実行中・結果の未受領を合わせて高々 1 件**だけを扱う「投入枠」で運用する。`serve` の直列ワーカーや Actions の `concurrency` は、結果の受領までを守らない。この運用は呼出元の責務である。
+配布構成では、CLI 専用 HOME・`CODEX_HOME`・`COPILOT_HOME`・`COPILOT_CACHE_HOME`・`AR_SLOT` を固定パスで使う。以下で「CLI 専用 HOME」の初期状態や初期化を扱うときは、導入した CLI の `CODEX_HOME`・`COPILOT_HOME`・`COPILOT_CACHE_HOME` も対象に含める。Copilot のジョブでは [§8.7](#87-copilot-のジョブで加える手順) の手順を加える。前のジョブの一時物や CLI の履歴が次のジョブから見えないように、**全定義・全入口を通じて、待機・実行中・結果の未受領を合わせて高々 1 件**だけを扱う「投入枠」で運用する。`serve` の直列ワーカーや Actions の `concurrency` は、結果の受領までを守らない。この運用は呼出元の責務である。
 
 ### 8.1 投入枠の所有者
 
@@ -527,15 +610,15 @@ gh issue edit 48 --add-label agent:code-review
 
 ### 8.4 終了報告の受領
 
-- ジョブは終了時に、標準出力へ Markdown の終了報告を出す。冒頭行は `判定: PASS` / `判定: REVISE` / `判定: ESCALATE` のいずれかで、工程・対象・実行 ID（`reservationId`）・対象 SHA・実施したコマンドと版・結果・未実施の理由・未登録の登録先・成果物の所在（必要なら SHA-256 とバイト長）・次の主体と再開条件を含む。Codex の報告は末尾に `報告終端` を書く。Claude の implementation-planning は計画 JSON を `-----BEGIN PLAN JSON-----` と `-----END PLAN JSON-----` の間に出す。
-- ジョブは外部登録をしないため、工程 PASS を宣言しない。技術的な条件がすべて満たされても、冒頭は `判定: ESCALATE`（登録待ち）で、本文に `技術結果: 適合／工程状態: 未完了・登録引継ぎ` と書かれる。CLI の終了コード 0、受付の `200`/`201` は工程の判定ではない。
+- ジョブは終了時に、標準出力へ Markdown の終了報告を出す。冒頭行は `判定: PASS` / `判定: REVISE` / `判定: ESCALATE` のいずれかで、工程・対象・実行 ID（`reservationId`）・対象 SHA・実施したコマンドと版・結果・未実施の理由・未登録の登録先・成果物の所在（必要なら SHA-256 とバイト長）・次の主体と再開条件を含む。Codex と Copilot の報告は末尾に `報告終端` を書く。Claude と Copilot の implementation-planning は計画 JSON を `-----BEGIN PLAN JSON-----` と `-----END PLAN JSON-----` の間に出す。
+- ジョブは外部登録をしないため、工程 PASS を宣言しない。技術的な条件がすべて満たされても、冒頭は `判定: ESCALATE`（登録待ち）で、本文に `技術結果: 適合／工程状態: 未完了・登録引継ぎ` と書かれる。CLI の終了コード 0、受付の `200`/`201` は工程の判定ではない。Copilot はツールの実行が拒否されても終了コード 0 で終わることがあり、ジョブは `succeeded` になる。判定行と報告本文で確かめる。
 - ログから原文や報告を取り出すときは、開始と終端の行、SHA と長さを照合する。
 - **`truncated: true`、末尾の欠落、ログが読めない場合は、正式な登録をしない。** 保持している完全な成果物（Worktree の差分、`AR_SLOT/tmp` の証跡）を回収する。読取工程で欠けた場合は、副作用がないことを確認してから、新しく認可した run で、分割や短縮した出力を取り直す（同じキーで再送しても再実行されない）。
 - 結果を受領する前に一時領域を消さない。秘密や生ログを Issue・PR に投稿しない。
 
 ### 8.5 登録と工程判定
 
-- 受領担当は、対象 SHA と差分を照合し、ジョブで未実施の必須検証（例: Claude の implementation-planning の計画検証と SHA 計算、オンラインが必要な検証、CI）を権限のある環境で完了する。
+- 受領担当は、対象 SHA と差分を照合し、ジョブで未実施の必須検証（例: Claude と Copilot の implementation-planning の計画検証と SHA 計算、オンラインが必要な検証、CI）を権限のある環境で完了する。
 - 実装は受領担当が commit・Push・子 PR の作成または更新を行う。所定の Issue・PR へ登録して読み戻し、登録 URL と SHA を追記してから工程判定を更新する。
 - 親 PR への登録は排他を保証して行う。人間の受入とマージは既存の規約どおりである。
 
@@ -553,6 +636,27 @@ gh issue edit 48 --add-label agent:code-review
 2. 読めない・未受領の証跡を保全し、不足している証跡・識別子（予約 ID、run ID、ジョブ ID、SHA）・復旧の担当者を記録する。
 3. 所有者が、投入元（未処理の run）・キュー・子プロセスの停止と受領状況を照合し、外部の副作用を確認する。欠けた結果は未完了として扱う。
 4. 受付不明が解消し、終端・子の停止・受領を確認した後、一時領域と HOME・`CODEX_HOME` を初期化して §8.2 の 1 から再開する。別実行が必要と判断した場合は、新しく認可した run（新しいキー）で投入する。
+
+### 8.7 Copilot のジョブで加える手順
+
+**投入前**（§8.2 の 2 と 3 の間）: `serve` を停止した状態で、予約した type の管理設定を展開して `COPILOT_HOME/settings.json` に置き、[§4.9](#49-github-copilot-cli-の導入前提) の「配備時の照合」を行う。すべて成立したら `serve` をフォアグラウンドで起動して投入する。不成立・確認不能なら枠を開かない。
+
+**終了後**: 成功・失敗・取消・期限切れ・状態不明のどの場合も、次の順序で行う。
+
+1. ジョブの停止と子孫プロセスの終了を確認する。
+2. 判定行と証跡を受領する（§8.2 の 5・6）。`COPILOT_HOME` の履歴には stdin の本文とツールの出力が平文で残る。一般のログや Issue・PR に転載しない。
+3. 前件の状態を初期化する。
+
+   | 対象 | 場所 |
+   |---|---|
+   | セッションと索引 | `COPILOT_HOME` の `session-state/`、`session-store.db` |
+   | CLI の設定とログ | `COPILOT_HOME` の `config.json`、`logs/`、`installed-plugins` |
+   | キャッシュ | `COPILOT_CACHE_HOME`、CLI 専用 HOME の `.cache/copilot`、`.cache/Microsoft` |
+   | 専用 tmp | `AR_SLOT/tmp` の中身。隠し項目を含めて空にする。`.claude`・`.mcp.json` などの例外は設けない |
+   | CLI のセッション一時領域 | Linux では `/tmp/copilot-*` 相当。所有者と作成時刻などから当該ジョブのものと確かめて回収する。他の利用者やプロセスのものを一括で削除しない |
+
+4. 管理設定を復元し、内容と保護を照合する。
+5. 残留がなく照合が成立したら次件へ進む。残留や帰属不明の項目があれば枠を開かず、[§8.6](#86-停止条件と復旧) に従う。
 
 ## 9. macOS launchd で常駐させる
 
@@ -583,7 +687,7 @@ plutil -lint ~/Library/LaunchAgents/com.example.agent-runner.plist
 
 plist の主な設定: `KeepAlive` が `true`（終了すると launchd が再起動する）、`ExitTimeOut` が `30`（HTTP の drain 10 秒に子の回収と DB の終了処理の余裕を足した値）、`Umask` が `63`（8 進の `077`）。
 
-> **Claude Code の定義について（運用上の制約）**: 配布のラッパーが環境に入れる秘密は `AGENT_RUNNER_TOKEN` だけで、`claude-*` が必要とする `ANTHROPIC_API_KEY` を渡す手段は含まれていない。plist に鍵を書くことは禁止である。このため、配布物のままの LaunchAgent では `claude-*` を有効にせず、フォアグラウンド起動（[§5.2](#52-起動)）で使う。LaunchAgent で鍵を渡す仕組みは提供しない（REQ-0003 で人間が現状の制約として確定）。Codex は `CODEX_HOME` の CLI 認証を使うため、この制約はない。
+> **Claude Code の定義について（運用上の制約）**: 配布のラッパーが環境に入れる秘密は `AGENT_RUNNER_TOKEN` だけで、`claude-*` が必要とする `ANTHROPIC_API_KEY` を渡す手段は含まれていない。plist に鍵を書くことは禁止である。このため、配布物のままの LaunchAgent では `claude-*` を有効にせず、フォアグラウンド起動（[§5.2](#52-起動)）で使う。LaunchAgent で鍵を渡す仕組みは提供しない（REQ-0003 で人間が現状の制約として確定）。Codex は `CODEX_HOME` の CLI 認証を使うため、この制約はない。`COPILOT_GITHUB_TOKEN` を必要とする `copilot-*` にも同じ制約があり、フォアグラウンド起動だけで使う（[§4.9](#49-github-copilot-cli-の導入前提)）。
 
 ### 9.2 起動・確認・停止
 
@@ -671,14 +775,23 @@ grep 'Max open files' /proc/"$(pgrep -f 'agent-runner serve')"/limits
 
 設定変更、初回配備、REQ-0003 からの移行では、管理者が定義・認可表・スクリプト・workflow を同じ世代として扱う。CLI の版や実体を更新する場合も同じ閉鎖と再開の順序に従う。
 
-1. **候補を用意する。** REQ-0003 からの移行では、旧 `jobs.json` の CLI 実体・Worktree 親・固定引数・環境許可・期限・固定指示を新しい正本と照合し、導入先固有の設定を対応する工程ベースに反映する。既存の `codex-code-review` などを維持する場合は、`allow` の具体 type を旧名と一致させ、`legacy` にそのセレクターからプロファイルへの対応を残す。旧 dispatch 入力と旧ラベルを継続できる。片方だけの導入では §4.2 に従って許可範囲を絞る。§4.3 で生成・照合し、同じ版の認可スクリプトと workflow を用意する。
+1. **候補を用意する。** REQ-0003 からの移行では、旧 `jobs.json` の CLI 実体・Worktree 親・固定引数・環境許可・期限・固定指示を新しい正本と照合し、導入先固有の設定を対応する工程ベースに反映する。既存の `codex-code-review` などを維持する場合は、`allow` の具体 type を旧名と一致させ、`legacy` にそのセレクターからプロファイルへの対応を残す。旧 dispatch 入力と旧ラベルを継続できる。一部の CLI だけの導入では §4.2 に従って許可範囲を絞る。Copilot を使う場合は、同じ版の管理設定テンプレートと、その展開に使う実パスの対応も候補に含める。§4.3 で生成・照合し、同じ版の認可スクリプトと workflow を用意する。
 2. **全入口を閉じて受付を照合する。** 枠の所有者が新規 dispatch・ラベル付与・Re-run・直接 `submit`・HTTP 投入を止める。既発行の Actions run が実行待ち・実行中のまま残っていないことと、各予約の受付結果を確認する。成否不明なら旧世代のまま元の run・送信ログ・元の冪等キーとキューを照合する。再送による照合が必要なら枠をその予約だけに専有させ、元の内容でのみ行い、新規に受け付けられた場合も受領まで追う。不明のまま世代を切り替えない。
-3. **既存ジョブを受領する。** 待機・実行中がなく、各ジョブが終端で子孫も停止し、ログ・差分・証跡を受領済みであることを §8 に従って確認する。その後 `serve` を正常停止する。現行の定義・認可表（REQ-0003 では未配置の場合あり）・スクリプト・workflow と、変更するバイナリ・起動設定を、管理者が復旧用に一式保全する。
-4. **閉鎖のまま一式を入れ替える。** 管理者が候補の `jobs.json` を `AGENT_RUNNER_CONFIG` の参照先（本書では `/opt/agent-runner/etc/jobs.json`）、同じ候補の `routes.tsv` を `/opt/agent-runner/etc/routes.tsv` に配置する。認可スクリプトと適用先 `main` の workflow も同じ世代にする。起動設定の定義パスを合わせ、§3.1 の所有者と親ディレクトリを含む書込分離を確かめる。既存のデータディレクトリを引き継ぎ、キューと証跡を保つ。
-5. **再起動して照合する。** `serve_started` と `GET /healthz` の成功、起動設定の定義パス、配備した定義・表の候補とのバイト一致、認可スクリプトと workflow の世代を確認する。各入口の認可先と割当の具体 type を照合する。枠・HOME・一時領域の初期化を確認した後、所有者が入口を再開する。
-6. **途中で失敗した場合は旧版へ戻す。** 枠を閉じたまま `serve` を停止し、保全した定義・表・スクリプト・workflow と、変更したバイナリ・起動設定を旧世代へまとめて戻す。旧世代に認可表がなければ未配置へ戻す。キューと証跡は保持したまま旧版を再起動し、旧一式との照合と枠の確認が済むまで再開しない。
+3. **既存ジョブを受領する。** 待機・実行中がなく、各ジョブが終端で子孫も停止し、ログ・差分・証跡を受領済みであることを §8 に従って確認する。その後 `serve` を正常停止する。現行の定義・認可表（REQ-0003 では未配置の場合あり）・スクリプト・workflow と、変更するバイナリ・起動設定を、管理者が復旧用に一式保全する。Copilot を導入済みか、今回導入する場合は、[§8.7](#87-copilot-のジョブで加える手順) の終了後の手順を済ませたうえで、旧世代の管理設定も次のどちらかの形で保全する。
+   - 現行の `COPILOT_HOME/settings.json` の内容と、リンク先、実体と全親ディレクトリの所有者・モード・ACL の記録。あわせて、復旧後のジョブで使う旧版のテンプレートと実パスの対応も残す。
+   - 同じ内容・同じ保護で再展開できる資材（旧版のテンプレート、実パスの対応、上と同じ保護の記録）。
 
-定義は `serve` の起動時に 1 回だけ読む。定義ダイジェストには実行ファイルのリンクを解決した実体パスが含まれる。CLI 更新で実体が変わると、再起動前の受付が `500 definition_unavailable`、受付済みの実行が `failed`（`errorCode: definition_changed`）になることがある。CLI を更新するときは版・実体・管理 PATH 上の補助コマンド・固定 argv・実効権限を確認し直す。失敗したジョブは外部への副作用を照合してから再実行を判断する。具体 type が同じ既存ジョブの再送と、別に実行するための新しい run・キーの使い分けは [§7.6](#76-受付再送失敗の扱い) を参照する。
+   旧世代に管理設定がない場合（初回導入など）は、「未配置」と記録する。保全先は、ジョブのツールから読み書きできない管理者の保護領域とする。保全した内容と現行の設定の一致、または未配置を確認できるまで、手順 4 に進まない。
+4. **閉鎖のまま一式を入れ替える。** 管理者が候補の `jobs.json` を `AGENT_RUNNER_CONFIG` の参照先（本書では `/opt/agent-runner/etc/jobs.json`）、同じ候補の `routes.tsv` を `/opt/agent-runner/etc/routes.tsv` に配置する。認可スクリプトと適用先 `main` の workflow も同じ世代にする。起動設定の定義パスを合わせ、§3.1 の所有者と親ディレクトリを含む書込分離を確かめる。既存のデータディレクトリを引き継ぎ、キューと証跡を保つ。Copilot を使う場合や今回取り除く場合は、`serve` を停止したまま、旧世代の `COPILOT_HOME/settings.json` を稼働パスから外す。取り除く場合は未配置のままにする。使う場合は、管理設定を候補の世代に切り替える。最初のジョブが Copilot なら、その予約に合わせて展開し、[§4.9](#49-github-copilot-cli-の導入前提) の「配備時の照合」をすべて行う。予約がまだない場合や他の CLI のジョブが先の場合は未配置のままとし、最初の Copilot のジョブの投入前に [§8.7](#87-copilot-のジョブで加える手順) で展開と照合を行う。
+5. **再起動して照合する。** `serve_started` と `GET /healthz` の成功、起動設定の定義パス、配備した定義・表の候補とのバイト一致、認可スクリプトと workflow の世代を確認する。各入口の認可先と割当の具体 type を照合する。Copilot の管理設定が、手順 4 で照合した内容のまま、または意図した未配置であることも確かめる。枠・HOME・一時領域の初期化を確認した後、所有者が入口を再開する。
+6. **途中で失敗した場合は旧版へ戻す。** 枠を閉じたまま `serve` を停止し、保全した定義・表・スクリプト・workflow と、変更したバイナリ・起動設定、Copilot の管理設定を旧世代へまとめて戻す。旧世代に認可表がなければ未配置へ戻す。キューと証跡は保持する。Copilot の管理設定は、`serve` を再起動する前に次のとおり戻して照合する。
+   - 新世代で Copilot のジョブを実行していた場合は、先に [§8.7](#87-copilot-のジョブで加える手順) の終了後の手順を済ませる。
+   - 旧世代に管理設定があった場合は、保全した内容・保護で復元または再展開する。手順 3 の記録との一致と、[§4.9](#49-github-copilot-cli-の導入前提) の「配備時の照合」のうち予約に依存しないパス・保護・可視性の項目を確かめる。予約に依存する項目を含む全項目は、次の Copilot のジョブの投入前に、旧版のテンプレートを使って §8.7 で照合する。
+   - 「未配置」と記録した場合は、新世代の `settings.json` を取り除き、稼働パスに残っていないことを確かめる。
+
+   その後に旧版を再起動する。管理設定（または未配置）を含む旧一式との照合と枠の確認がすべて済むまで、全入口を閉じたままにする。照合が不成立か確認不能の場合も再開しない。
+
+定義は `serve` の起動時に 1 回だけ読む。定義ダイジェストには実行ファイルのリンクを解決した実体パスが含まれる。CLI 更新で実体が変わると、再起動前の受付が `500 definition_unavailable`、受付済みの実行が `failed`（`errorCode: definition_changed`）になることがある。CLI を更新するときは版・実体・管理 PATH 上の補助コマンド・固定 argv・実効権限を確認し直す。Copilot は `1.0.129` 以外の版では §4.9 と §12 の確認をやり直し、終わるまで有効にしない。失敗したジョブは外部への副作用を照合してから再実行を判断する。具体 type が同じ既存ジョブの再送と、別に実行するための新しい run・キーの使い分けは [§7.6](#76-受付再送失敗の扱い) を参照する。
 
 ### 11.2 再起動
 
@@ -705,8 +818,13 @@ grep 'Max open files' /proc/"$(pgrep -f 'agent-runner serve')"/limits
 | 操作手順（G08） | 本書の手順で build・生存確認・投入・照会・取消を再現する。macOS で `bootstrap`／`bootout`、`ExitTimeOut` 内の `serve_stopped` 成功ログ、子の回収を観測する。別 UID でのファイアウォール、ローテーション後のファイル記述子、実効 `RLIMIT_NOFILE` を確認する |
 | CLI の実効境界（G09） | サービス UID で、CLI の実体・インタプリタ・補助コマンドが管理 PATH から解決すること。読取工程は製品を編集できない、実装は割当範囲だけ編集できる、結合は一時領域だけに書けて製品と Git 管理情報への書込が拒否される、無関係な外部通信・GitHub 操作が拒否されることを観測する。Claude は子・孫・子テストに鍵が見えないこと（**macOS は未観測**）。Codex は `writable_roots`・`exclude_*` の効果と、認証ストアがツールから読めないこと。サンドボックスが `AR_SLOT/tmp` に項目を作ると開始時の空確認が常に失敗する（安全側）ため、その有無も確認する |
 | 読取の分離 | トークンファイル、`AGENT_RUNNER_DATA_DIR`（他ジョブのログと `queue.db`）、退避した証跡、SSH・GitHub・CLI の認証情報、私用ファイルが、ジョブのファイルツール・Bash・子プロセスから読めないこと。HOME・作業ディレクトリ・`envAllow` だけで隔離されたとみなさない。特に Codex の `read-only` サンドボックスは読取を制限しない |
-| 連続 2 件（G09） | 同じ固定パスを使う 2 件で、前件の終端だけでは後件を投入しないこと。受領と初期化の後だけ後件を許すこと。前件の一時物・HOME・`CODEX_HOME` の履歴が後件から見えず、自動再開もないこと。未準備・非空・分離不明では副作用ゼロで `判定: ESCALATE` になり、前件の証跡が変わらないこと |
-| 認証と費用 | 両 CLI の実認証・実推論で有効なモデルと推論レベル、利用条件・外部送信・課金・クォータ到達時の挙動。承認されたアカウントだけを使い、秘密や私用 HOME を入力に混ぜない |
+| 連続 2 件（G09） | 同じ固定パスを使う 2 件で、前件の終端だけでは後件を投入しないこと。受領と初期化の後だけ後件を許すこと。前件の一時物・HOME・`CODEX_HOME`・`COPILOT_HOME` の履歴が後件から見えず、自動再開もないこと。未準備・非空・分離不明では副作用ゼロで `判定: ESCALATE` になり、前件の証跡が変わらないこと |
+| Copilot の実効境界（REQ-0005 G05） | 非 root のサービス UID と版 `1.0.129` で確認する。<br>(1) 固定モデル・推論レベルが実際に使われ、GitHub 接続時も §4.7 のツールだけが提示される。<br>(2) 割当 Worktree で、7 工程の HEAD と `targetSha` が一致する。<br>(3) シェルと組込みツールの双方で、工程外の書込み・通信・秘密の参照が拒否される。Git 共通ディレクトリ・個別の gitdir・`.git`・`AR_TRUSTED` に書き込めない。<br>(4) 書込 2 工程の `apply_patch` が許可先だけを編集し、計画レビューの検証器が結果を返す。<br>(5) 書込 2 工程の子プロセスに Go の 8 項目が渡り、オフラインの Go・`golangci-lint` の検証と、Linux の cgo ビルド・`go test -race ./...` が成功する。`GOTELEMETRY` は `go env` では `local` と表示されるため、環境変数の値で照合する。<br>(6) 正常終了・異常終了の後に、前件の履歴と CLI の一時領域が次件から見えない。<br>**macOS（15 以降、Seatbelt）は、`/usr/include` がない場合の挙動と一時領域の場所を含めて未観測** |
+| 認証と費用 | 各 CLI の実認証・実推論で有効なモデルと推論レベル、利用条件・外部送信・課金・クォータ到達時の挙動。承認されたアカウントだけを使い、秘密や私用 HOME を入力に混ぜない |
+
+**Copilot の確認済みの範囲**: Linux で、認証なしの起動と、ループバックのモックに決まったツール呼出しを返させる実測までである。シェルと `apply_patch` の境界、Worktree の SHA 照合、計画レビューの検証器、Go の 8 項目はこの条件で成立した。実認証・実モデルでの確認の代わりにはならない。記録は [配布プロファイルの README](../examples/jobs/README.md) から参照できる。
+
+**Copilot の確認が不成立・実行不能のとき**: 該当する工程（共通の境界なら全工程）を有効にせず、[§4.2](#42-導入先の正本を準備する) の手順で正本から取り除く。CLI の版・OS・工程・期待と観測の差・未確認の範囲を記録し、`判定: ESCALATE` として人間と計画の担当へ引き継ぐ。Go の環境が子に渡らない場合も、`envAllow` を広げて代替しない。供給経路の再計画と再レビューを待つ。
 
 導入時に一般的に起きうるリスク:
 
