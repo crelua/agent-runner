@@ -424,13 +424,31 @@ ar_curl -X POST -H 'Content-Type: application/json' --data-binary @/tmp/payload.
 |---|---|
 | `201` | 新しく受け付けた。本文はジョブ（下記） |
 | `200` | 同じ冪等キーと同じ内容（`type`・`params`・`workDir`）が既にある。既存のジョブを返し、再実行はしない |
-| `409` | 同じ冪等キーで内容が違う。`{"error":{"code":"idempotency_conflict","id":"<既存ID>"}}` |
-| `400` | `invalid_request`（形式）、`unknown_type`、`invalid_params`、`invalid_workdir`（Worktree がない・越境） |
+| `409` | 同じ冪等キーで内容が違う、または[同じ内容だと確認できない](#作業ディレクトリが消えたあとの再送)。`{"error":{"code":"idempotency_conflict","id":"<既存ID>"}}` |
+| `400` | `invalid_request`（形式）、`unknown_type`、`invalid_params`、`invalid_workdir`（Worktree がない・越境。受付済みのキーなら[扱いが変わる](#作業ディレクトリが消えたあとの再送)） |
 | `413` / `415` | 本文が 64 KiB 超 / `Content-Type` が不正 |
 | `500` | `definition_unavailable`（起動後に実行ファイルや `baseDir` の実体が変わった。[§11.1](#111-設定の更新と-req-0003-からの移行)）、`internal` |
 | `503` | `unavailable`（停止中や DB の一時的な障害） |
 
 受付の成功（`201`/`200`）はジョブの成功を意味しない。同じ冪等キーは、過去に終了したジョブに対しても `200` で既存のジョブを返す。過去のジョブを意図せず再利用しないよう、キーは投入ごとに一意にする。
+
+#### 作業ディレクトリが消えたあとの再送
+
+受付後に Worktree を片付けるなどして `workDir` の検証に失敗する状態になっても、受付済みのキーは既存のジョブと照合する。照合だけを行い、新規の受付や再実行はしない。
+
+| 再送の内容 | 応答 |
+|---|---|
+| `type`・`params`・`workDir` が受付済みのジョブと同じ | `200`。既存のジョブを返す |
+| どれかが違う、または同じだと確認できない | `409`。既存 ID を返す |
+| キーが未使用、またはキーがない | `400`（`invalid_workdir`） |
+| `workDir` が絶対パス、または `..`・NUL を含む | `400`（`invalid_workdir`）。受付済みのキーでも照合しない |
+
+受付時に保存するのは、リンクと `..` を解決した `baseDir` からの相対パスである。消えたあとは解決できないため、再送の `workDir` から `.` と余分な `/` を除いた文字列を、保存した値と比べる。このため、再送の `workDir` が次の表記だと、受付時と同じ指定でも `200` にならない。
+
+- シンボリックリンクを通る表記や、保存した値と大文字小文字が違う表記: `409`
+- `..` を含む表記: `400`。この場合の `400` は、受付されなかったことを意味しない
+
+この制限は `workDir` の検証に失敗したときだけのものである。ディレクトリがある間は、`baseDir` の中へ解決できれば、これらの表記も受け付け、同じ内容の再送には `200` を返す。`baseDir` 直下の Worktree をそのままの名前で指定する `issue-N` は、リンクでなければこの制限を受けない。
 
 ### 6.4 照会 `GET /jobs/{id}`
 
@@ -483,12 +501,12 @@ agent-runner submit --type TYPE --idempotency-key KEY [--work-dir REL] [--param 
 | 終了コード | 標準エラー | 意味 |
 |---|---|---|
 | `2` | `usage: …`、`invalid_config`、`request_too_large` | 送信前の失敗（引数・設定・64 KiB 超）。送信していない |
-| `1` | `idempotency_conflict` | `409`。同じキーで内容が違う |
+| `1` | `idempotency_conflict` | `409`。同じキーで内容が違う、または同じ内容だと確認できない |
 | `1` | `invalid_request`、`unauthorized`、`forbidden`、`unavailable`、`unexpected_status` | `400`・`401`・`403`・`503`・その他の状態 |
 | `1` | `submission_unknown`、`invalid_response`、`output_failed` | 通信断・タイムアウト・不正な応答・結果の出力失敗。**受付されなかったとは限らない** |
 | `1` | `request_encoding_failed`、`request_setup_failed` | 送信前の内部失敗。送信していない |
 
-`submission_unknown`・`invalid_response`・`output_failed` のときは、元のキーと同じ内容で再送すれば、受付済みなら `200` で同じ ID が返る。別のキーで送ると二重に受け付けられることがある。
+`submission_unknown`・`invalid_response`・`output_failed` のときは、元のキーと同じ内容で再送すれば、受付済みなら `200` で同じ ID が返る。作業ディレクトリを片付けたあとの再送は [§6.3](#作業ディレクトリが消えたあとの再送) に従う。別のキーで送ると二重に受け付けられることがある。
 
 ## 7. GitHub Actions からの投入（2 つの入口）
 
@@ -559,10 +577,10 @@ gh issue edit 48 --add-label agent:code-review
 
 - 冪等キーは `gh:<repository_id>:<event_name>:<run_id>:<selector>`。解決前の入力をキーの末尾に使うため、旧名でのキーは REQ-0003 と同じになる。内容は解決後の `type`・`params: {"issue_number": "N"}`・`workDir: "issue-N"` である。
 - workflow は受付（`201`/`200`）の直後に成功で終わる。**workflow の成功はジョブの完了ではなく、投入枠の解放でもない**。ジョブ ID は送信ステップのログに出る `{"id":…,"state":…}` で確認する。
-- 同じ run の Re-run は元の起動者本人に限り、現在の認可表で解決し直して同じキーで送る。受付済みで具体 type・Issue 番号・作業ディレクトリが同じなら `200` で既存 ID が返る。具体 type が同じまま定義のモデル・推論レベル・ダイジェストだけが変わっても既存ジョブを返す。切替で別の具体 type に変わっていれば `409` になり、旧セレクターを削除していれば送信前に拒否される。
+- 同じ run の Re-run は元の起動者本人に限り、現在の認可表で解決し直して同じキーで送る。受付済みで具体 type・Issue 番号・作業ディレクトリが同じなら `200` で既存 ID が返る。受付後に Worktree `issue-N` を片付けていても同じである（[§6.3](#作業ディレクトリが消えたあとの再送)）。具体 type が同じまま定義のモデル・推論レベル・ダイジェストだけが変わっても既存ジョブを返す。切替で別の具体 type に変わっていれば `409` になり、旧セレクターを削除していれば送信前に拒否される。
 - 新しい手動起動・ラベルの付け直しは新しい run なので、別のジョブとして受け付けられる。
 - 認可で拒否されると、認可ステップが固定の分類だけを出して失敗し、送信は行われない: `unauthorized: ref|sender|actor|action|label|job_type|issue_number|allowlist|event|routes`。
-- 送信の失敗は `submit` の終了コードと分類（[§6.6](#66-agent-runner-submit)）がそのまま workflow の失敗になる。`409` は失敗である。`submission_unknown` などで受付が不明なら、枠を閉じたまま元の世代で予約と受付結果を [§11.1](#111-設定の更新と-req-0003-からの移行) に従って照合する。同じ run の Re-run でも、未受付だった場合は新規に受け付けられる。
+- 送信の失敗は `submit` の終了コードと分類（[§6.6](#66-agent-runner-submit)）がそのまま workflow の失敗になる。`409` は失敗である。`submission_unknown` などで受付が不明なら、枠を閉じたまま元の世代で予約と受付結果を [§11.1](#111-設定の更新と-req-0003-からの移行) に従って照合する。同じ run の Re-run でも、未受付だった場合は新規に受け付けられる。ただし Worktree がなければ `400` で拒否される。
 - 別の run の間で同じ外部イベントが重複して届くことは防がない（Phase 1 の対象外）。
 
 ### 7.7 クォータに達したときの明示切替
