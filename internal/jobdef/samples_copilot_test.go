@@ -3,6 +3,7 @@ package jobdef_test
 import (
 	"errors"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -56,7 +57,7 @@ func copilotArgv(stage string) []string {
 	}
 	switch stage {
 	case "implementation", "integration-test":
-		args = append(args, "--add-dir", tmp, "--available-tools", "view", "bash", "create", "edit",
+		args = append(args, "--add-dir", tmp, "--available-tools", "view", "bash", "apply_patch",
 			"--allow-tool", "shell(go:*)", "--allow-tool", "shell(golangci-lint:*)",
 			"--deny-tool", "write("+assignment+")", "--deny-tool", "write("+assignment+"/**)",
 			"--deny-tool", "write(.git)", "--deny-tool", "write(**/.git/**)")
@@ -66,11 +67,11 @@ func copilotArgv(stage string) []string {
 			args = append(args, "--allow-tool", "write("+tmp+"/**)",
 				"--deny-tool", "write("+markerWorktrees+")", "--deny-tool", "write("+markerWorktrees+"/**)")
 		}
+	case "plan-review":
+		args = append(args, "--add-dir", markerTrusted, "--available-tools", "view", "bash",
+			"--allow-tool", "shell(python3:*)")
 	default:
 		args = append(args, "--available-tools", "view", "bash")
-		if stage == "plan-review" {
-			args = append(args, "--allow-tool", "shell(python3:*)")
-		}
 	}
 	return append(args, "--model", "gpt-5.4", "--reasoning-effort", "medium")
 }
@@ -90,6 +91,7 @@ func TestCopilotSamplesStdinContract(t *testing.T) {
 				markerSlot + "/assignment/assignment.json",
 				"reservationId", "jobType", "issueNumber", "workDir", "targetSha", "preparedScope",
 				"jobType\x60 が \x60copilot-" + stage + "\x60", "未準備または対象不一致",
+				"`git rev-parse HEAD`",
 				"判定: ESCALATE", "報告終端",
 			} {
 				if !strings.Contains(inv.Stdin, want) {
@@ -100,6 +102,67 @@ func TestCopilotSamplesStdinContract(t *testing.T) {
 				t.Error("依頼番号を割当資料より先に照合していない")
 			}
 		})
+	}
+}
+
+func TestCopilotSamplesStdinStagePermissions(t *testing.T) {
+	const tmpCheck = "ls -A " + markerSlot + "/tmp"
+	const validator = "python3 -I " + markerTrusted + "/development-workflow/scripts/validate-plan.py " +
+		markerSlot + "/assignment/plan.json"
+	obsoleteTools := regexp.MustCompile(`\b(?:create|edit)\b`)
+	for _, stage := range stages {
+		t.Run(stage, func(t *testing.T) {
+			inv, _ := prepareSample(t, copilotSample, stage)
+			stdin := inv.Stdin
+
+			if name := obsoleteTools.FindString(stdin); name != "" {
+				t.Errorf("固定指示に旧編集ツール %q が残っている", name)
+			}
+			for _, obsolete := range []string{".claude", ".mcp.json", "2.1.345"} {
+				if strings.Contains(stdin, obsolete) {
+					t.Errorf("固定指示に旧契約 %q が残っている", obsolete)
+				}
+			}
+			writeStage := stage == "implementation" || stage == "integration-test"
+			if strings.Contains(stdin, "apply_patch") != writeStage {
+				t.Errorf("apply_patch の固定指示が書込工程の区分と一致しない")
+			}
+			if strings.Contains(stdin, tmpCheck) != writeStage {
+				t.Errorf("専用一時領域の確認指示が書込工程の区分と一致しない")
+			}
+			if strings.Contains(stdin, validator) != (stage == "plan-review") {
+				t.Errorf("固定検証コマンドの利用は計画レビューに限る")
+			}
+		})
+	}
+}
+
+func TestCopilotSamplesStdinWriteStageScope(t *testing.T) {
+	for _, tc := range []struct {
+		stage string
+		scope string
+	}{
+		{"implementation", "apply_patch で書き込めるのは割当 Worktree `issue-N`（Git 管理情報を除く）と専用一時領域"},
+		{"integration-test", "apply_patch および bash で書き込めるのは専用一時領域"},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			inv, _ := prepareSample(t, copilotSample, tc.stage)
+
+			for _, want := range []string{tc.scope, "隠し項目を含む全項目", "一時領域非空・未準備"} {
+				if !strings.Contains(inv.Stdin, want) {
+					t.Errorf("固定指示に %q がない", want)
+				}
+			}
+		})
+	}
+}
+
+func TestCopilotSamplesStdinPlanningDelegatesValidation(t *testing.T) {
+	inv, _ := prepareSample(t, copilotSample, "implementation-planning")
+
+	if !strings.Contains(inv.Stdin, "この工程では `python3` の実行を許可していないため") ||
+		!strings.Contains(inv.Stdin, "原文 SHA-256 の計算は「未実施・呼出元へ」") {
+		t.Error("計画検証の引継ぎ条件を固定指示に明記していない")
 	}
 }
 
