@@ -39,10 +39,33 @@ func (q *Queue) Enqueue(ctx context.Context, input Submission) (EnqueueResult, e
 	return result, nil
 }
 
+// MatchSubmission は冪等キーと投入内容で既存ジョブを照合し、行を変更せずに返す。
+// 内容が異なる場合は *IdempotencyConflict、キーが未使用なら ErrNotFound、
+// キーが nil または空なら ErrEmptyKey を返す。
+func (q *Queue) MatchSubmission(ctx context.Context, input Submission) (Job, error) {
+	if input.IdempotencyKey == nil || *input.IdempotencyKey == "" {
+		return Job{}, ErrEmptyKey
+	}
+
+	job, err := transact(ctx, q, "match submission", &sql.TxOptions{ReadOnly: true}, func(ctx context.Context, tx *sql.Tx) (Job, error) {
+		job, err := jobByIdempotencyKey(ctx, tx, *input.IdempotencyKey)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Job{}, ErrNotFound
+		}
+		return job, err
+	})
+	if err != nil {
+		return Job{}, err
+	}
+	if !samePayload(job.Submission, input) {
+		return Job{}, &IdempotencyConflict{ExistingID: job.ID}
+	}
+	return job, nil
+}
+
 func enqueue(ctx context.Context, tx *sql.Tx, input Submission, params string) (EnqueueResult, error) {
 	if input.IdempotencyKey != nil {
-		row := tx.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE idempotency_key = ?", *input.IdempotencyKey)
-		job, err := scanJob(row)
+		job, err := jobByIdempotencyKey(ctx, tx, *input.IdempotencyKey)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return EnqueueResult{Job: job}, err
 		}
@@ -53,6 +76,11 @@ func enqueue(ctx context.Context, tx *sql.Tx, input Submission, params string) (
 		input.Type, params, input.WorkDir, input.DefinitionDigest, input.IdempotencyKey, time.Now().UnixNano())
 	job, err := scanJob(row)
 	return EnqueueResult{Job: job, Created: true}, err
+}
+
+func jobByIdempotencyKey(ctx context.Context, tx *sql.Tx, key string) (Job, error) {
+	row := tx.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE idempotency_key = ?", key)
+	return scanJob(row)
 }
 
 func samePayload(a, b Submission) bool {

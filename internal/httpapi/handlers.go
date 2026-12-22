@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"github.com/crelua/agent-runner/internal/jobdef"
@@ -16,8 +17,7 @@ import (
 // maxBodyBytes は投入本文の上限（64 KiB）。これを超える本文は 413 とする。
 const maxBodyBytes = 64 << 10
 
-// handleSubmit は POST /jobs を処理する。形式・サイズ・JSON・定義の検証をすべて通過した
-// 入力だけをキューへ渡す。
+// handleSubmit は POST /jobs を処理する。新規登録はすべての検証を通過した入力に限る。
 func (a *API) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	if !isJSONContentType(r.Header.Values("Content-Type")) {
 		a.writeError(w, r, http.StatusUnsupportedMediaType, codeUnsupportedMediaType)
@@ -35,7 +35,11 @@ func (a *API) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	submission, status, code := a.validateSubmit(req)
-	if status != 0 {
+	switch {
+	case code == codeInvalidWorkDir:
+		a.matchInvalidWorkDir(w, r, req)
+		return
+	case status != 0:
 		a.writeError(w, r, status, code)
 		return
 	}
@@ -53,6 +57,46 @@ func (a *API) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, newJobResponse(result.Job))
 	}
+}
+
+// matchInvalidWorkDir は作業ディレクトリの検証に失敗した再送を既存ジョブと照合する。
+func (a *API) matchInvalidWorkDir(w http.ResponseWriter, r *http.Request, req submitRequest) {
+	if req.IdempotencyKey == nil || !comparableWorkDir(req.WorkDir) {
+		a.writeError(w, r, http.StatusBadRequest, codeInvalidWorkDir)
+		return
+	}
+
+	job, err := a.jobs.MatchSubmission(r.Context(), queue.Submission{
+		Type:           req.Type,
+		Params:         req.Params,
+		WorkDir:        filepath.Clean(req.WorkDir),
+		IdempotencyKey: req.IdempotencyKey,
+	})
+	var conflict *queue.IdempotencyConflict
+	switch {
+	case errors.Is(err, queue.ErrNotFound):
+		a.writeError(w, r, http.StatusBadRequest, codeInvalidWorkDir)
+	case errors.As(err, &conflict):
+		a.writeErrorBody(w, r, http.StatusConflict, errorBody{Code: codeIdempotencyConflict, ID: conflict.ExistingID})
+	case err != nil:
+		a.writeFailure(w, r, "match_submission", err)
+	default:
+		writeJSON(w, http.StatusOK, newJobResponse(job))
+	}
+}
+
+// comparableWorkDir は、ディレクトリの実体を解決せずに比較できる表記かを判定する。
+// .. の意味はリンク先によって変わるため、正規化する前に要素として検出する。
+func comparableWorkDir(workDir string) bool {
+	if filepath.IsAbs(workDir) || strings.ContainsRune(workDir, 0) {
+		return false
+	}
+	for element := range strings.SplitSeq(filepath.ToSlash(workDir), "/") {
+		if element == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // validateSubmit は種別・パラメータ・作業ディレクトリを定義で検証し、キューへ渡す入力を作る。

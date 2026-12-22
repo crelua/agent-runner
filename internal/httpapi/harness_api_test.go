@@ -105,12 +105,14 @@ func (f fixture) digest(t *testing.T, jobType string) string {
 	return def.Digest()
 }
 
-// fakeJobs は投入・照会の呼出を記録する依存先。応答は関数で差し替える。
+// fakeJobs は投入・照合・照会の呼出を記録する依存先。応答は関数で差し替える。
 type fakeJobs struct {
 	mu          sync.Mutex
 	submissions []queue.Submission
+	matches     []queue.Submission
 	gets        []string
 	enqueue     func(queue.Submission) (queue.EnqueueResult, error)
+	match       func(queue.Submission) (queue.Job, error)
 	get         func(string) (queue.Job, error)
 }
 
@@ -122,6 +124,16 @@ func (f *fakeJobs) Enqueue(_ context.Context, input queue.Submission) (queue.Enq
 		return queue.EnqueueResult{Job: queuedJob("1", input.Type), Created: true}, nil
 	}
 	return f.enqueue(input)
+}
+
+func (f *fakeJobs) MatchSubmission(_ context.Context, input queue.Submission) (queue.Job, error) {
+	f.mu.Lock()
+	f.matches = append(f.matches, input)
+	f.mu.Unlock()
+	if f.match == nil {
+		return queue.Job{}, queue.ErrNotFound
+	}
+	return f.match(input)
 }
 
 func (f *fakeJobs) Get(_ context.Context, id string) (queue.Job, error) {
@@ -196,10 +208,12 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-// sideEffects は依存先（投入・照会・取消）の呼出回数の合計を返す。
+// sideEffects は依存先（投入・照合・照会・取消）の呼出回数の合計を返す。
 func (e *env) sideEffects() int {
-	enqueues, gets := e.jobs.calls()
-	return enqueues + gets + e.canceler.calls()
+	e.jobs.mu.Lock()
+	jobCalls := len(e.jobs.submissions) + len(e.jobs.matches) + len(e.jobs.gets)
+	e.jobs.mu.Unlock()
+	return jobCalls + e.canceler.calls()
 }
 
 // newRequest は正しい Host・Bearer を持つ要求を作る。Origin は付けない。

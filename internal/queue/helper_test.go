@@ -2,6 +2,7 @@ package queue
 
 import (
 	"path/filepath"
+	"reflect"
 
 	"testing"
 )
@@ -58,4 +59,23 @@ func getTestJob(t *testing.T, q *Queue, id string) Job {
 		t.Fatal(err)
 	}
 	return job
+}
+
+func enqueueMatchTestJob(t *testing.T, q *Queue, input Submission) Job {
+	t.Helper()
+	result, err := q.Enqueue(t.Context(), input)
+	if err != nil || !result.Created {
+		t.Fatalf("enqueue = %+v, %v", result, err)
+	}
+	return result.Job
+}
+
+func assertOnlyJobUnchanged(t *testing.T, q *Queue, before Job) {
+	t.Helper()
+	if count := queryTestValue[int](t, q.db, "SELECT count(*) FROM jobs"); count != 1 {
+		t.Fatalf("jobs count = %d, want 1", count)
+	}
+	if after := getTestJob(t, q, before.ID); !reflect.DeepEqual(after, before) {
+		t.Fatalf("job after matching = %+v, want %+v", after, before)
+	}
 }
