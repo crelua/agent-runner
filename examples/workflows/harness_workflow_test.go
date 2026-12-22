@@ -399,6 +399,12 @@ func runWorkflow(t *testing.T, w workflow, ev event, recv *receiver) runResult {
 // runWorkflowWithRoutes は指定した routes.tsv を使ってテンプレートの2ステップを Actions と同じ順で実行する。
 func runWorkflowWithRoutes(t *testing.T, w workflow, ev event, recv *receiver, routesFile string) runResult {
 	t.Helper()
+	return runWorkflowWithRouteFiles(t, w, ev, recv, routesFile, routesFile)
+}
+
+// runWorkflowWithRouteFiles は認可後に配備表が切り替わった場合も再現できる。
+func runWorkflowWithRouteFiles(t *testing.T, w workflow, ev event, recv *receiver, authorizeRoutes, submitRoutes string) runResult {
+	t.Helper()
 	var result runResult
 	outputFile := filepath.Join(t.TempDir(), "github_output")
 	if err := os.WriteFile(outputFile, nil, 0o600); err != nil {
@@ -406,7 +412,7 @@ func runWorkflowWithRoutes(t *testing.T, w workflow, ev event, recv *receiver, r
 	}
 
 	auth := w.step(t, "Authorize event")
-	env := append(resolveEnv(t, auth, ev, recv, routesFile), "GITHUB_OUTPUT="+outputFile)
+	env := append(resolveEnv(t, auth, ev, recv, authorizeRoutes), "GITHUB_OUTPUT="+outputFile)
 	result.authorize = runStep(t, auth, env)
 	outputs, err := os.ReadFile(outputFile)
 	if err != nil {
@@ -420,7 +426,7 @@ func runWorkflowWithRoutes(t *testing.T, w workflow, ev event, recv *receiver, r
 	submitEvent := ev.with(parseOutputs(t, auth.id, result.outputs))
 	submit := w.step(t, "Submit job")
 	result.submitted = true
-	result.submit = runStep(t, submit, resolveEnv(t, submit, submitEvent, recv, routesFile))
+	result.submit = runStep(t, submit, resolveEnv(t, submit, submitEvent, recv, submitRoutes))
 	return result
 }
 

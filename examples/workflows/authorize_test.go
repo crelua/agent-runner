@@ -40,7 +40,7 @@ func wantPayload(selector, jobType, issueNumber, eventName, runID string) map[st
 }
 
 // requireSubmittedOnce は認可・送信が成功し、受信先が期待どおりの要求を1件だけ受けたことを確認する。
-func requireSubmittedOnce(t *testing.T, result runResult, recv *receiver, want map[string]any) {
+func requireSubmittedOnce(t *testing.T, result runResult, recv *receiver, want map[string]any) []byte {
 	t.Helper()
 	if result.authorize.code != 0 || result.authorize.stdout != "" || result.authorize.stderr != "" {
 		t.Fatalf("認可ステップ = %d/%q/%q; want 0/\"\"/\"\"",
@@ -63,6 +63,7 @@ func requireSubmittedOnce(t *testing.T, result runResult, recv *receiver, want m
 	if got := decodePayload(t, req.body); !reflect.DeepEqual(got, want) {
 		t.Errorf("送信本文 = %v; want %v", got, want)
 	}
+	return req.body
 }
 
 func TestDispatchSubmitsEachJobTypeOnce(t *testing.T) {
