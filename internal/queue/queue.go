@@ -40,6 +40,8 @@ func (q *Queue) Enqueue(ctx context.Context, input Submission) (EnqueueResult, e
 }
 
 // MatchSubmission は冪等キーと投入内容で既存ジョブを照合し、行を変更せずに返す。
+// 内容が異なる場合は *IdempotencyConflict、キーが未使用なら ErrNotFound、
+// キーが nil または空なら ErrEmptyKey を返す。
 func (q *Queue) MatchSubmission(ctx context.Context, input Submission) (Job, error) {
 	if input.IdempotencyKey == nil || *input.IdempotencyKey == "" {
 		return Job{}, ErrEmptyKey

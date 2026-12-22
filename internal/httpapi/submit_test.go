@@ -309,7 +309,7 @@ func TestSubmitDefinitionUnavailable(t *testing.T) {
 		t.Fatal("実行ファイルを削除できない")
 	}
 
-	rec := e.serve(newRequest(http.MethodPost, "/jobs", `{"type":"noparams","params":{}}`))
+	rec := e.serve(newRequest(http.MethodPost, "/jobs", `{"type":"noparams","params":{},"workDir":"nested/deep/..","idempotencyKey":"k"}`))
 
 	assertError(t, rec, http.StatusInternalServerError, "definition_unavailable")
 	if n := e.sideEffects(); n != 0 {

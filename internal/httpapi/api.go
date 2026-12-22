@@ -1,7 +1,7 @@
 // Package httpapi はローカル HTTP API の公開契約（D06）を提供する。
 //
 // すべての要求は、JSON の処理や依存先の呼出より先に Host・Origin・Bearer トークンを検証する。
-// 投入は検証済みの入力だけを永続キューへ渡し、取消はワーカーの取消操作1回に委譲して
+// 新規登録は検証済みの入力に限る。取消はワーカーの取消操作1回に委譲し、
 // その結果区分を HTTP 状態へ写像する。応答には入力値・環境・絶対パス・生のエラーを含めない。
 package httpapi
 
@@ -36,9 +36,10 @@ type Definitions interface {
 	Lookup(jobType string) (*jobdef.Definition, bool)
 }
 
-// Jobs はジョブの投入と照会を永続キューへ委譲する。*queue.Queue が満たす。
+// Jobs はジョブの投入、再送の照合、照会を永続キューへ委譲する。*queue.Queue が満たす。
 type Jobs interface {
 	Enqueue(ctx context.Context, input queue.Submission) (queue.EnqueueResult, error)
+	MatchSubmission(ctx context.Context, input queue.Submission) (queue.Job, error)
 	Get(ctx context.Context, id string) (queue.Job, error)
 }
 
