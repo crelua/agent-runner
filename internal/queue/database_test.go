@@ -51,10 +51,11 @@ func TestOpenRejectsNonprivateStorage(t *testing.T) {
 		name  string
 		entry string
 		mode  fs.FileMode
+		want  string
 	}{
-		{"shared dir", "", 0o750},
-		{"readable DB", "queue.db", 0o644},
-		{"readable WAL", "queue.db-wal", 0o640},
+		{"shared dir", "", 0o750, "queue data directory must be owner-only"},
+		{"readable DB", "queue.db", 0o644, "queue database files must be owner-only regular files"},
+		{"readable WAL", "queue.db-wal", 0o640, "queue database files must be owner-only regular files"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "data")
@@ -76,9 +77,7 @@ func TestOpenRejectsNonprivateStorage(t *testing.T) {
 				_ = q.Close()
 				t.Fatal("open accepted nonprivate storage")
 			}
-			if err == nil || !strings.Contains(err.Error(), "owner-only") {
-				t.Fatalf("open error = %v, want permission rejection", err)
-			}
+			assertQueueErrorMessage(t, err, tc.want)
 		})
 	}
 }
