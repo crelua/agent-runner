@@ -17,7 +17,9 @@
         "readonlyPaths": [
           "<cwd>",
           "<slot>/assignment",
-          "<trusted>"
+          "<trusted>",
+          "<git-common-dir>",
+          "/usr/include"
         ],
         "readwritePaths": [
           "<slot>/tmp"

@@ -10,19 +10,23 @@ import (
 
 func TestFilesystemPolicy(t *testing.T) {
 	cases := []struct {
-		template  string
-		readonly  []string
-		readwrite []string
-		denyTmp   bool
+		template     string
+		readonly     []string
+		readwrite    []string
+		linuxHeaders bool
+		denyTmp      bool
 	}{
-		{"read-only", []string{"checkout", "slot/assignment", "trusted"}, []string{}, true},
-		{"implementation", []string{"slot/assignment", "trusted"}, []string{"checkout", "slot/tmp"}, false},
-		{"integration-test", []string{"checkout", "slot/assignment", "trusted"}, []string{"slot/tmp"}, false},
+		{"read-only", []string{"checkout", "slot/assignment", "trusted", "repo.git"}, []string{}, false, true},
+		{"implementation", []string{"slot/assignment", "trusted", "repo.git"}, []string{"checkout", "slot/tmp"}, true, false},
+		{"integration-test", []string{"checkout", "slot/assignment", "trusted", "repo.git"}, []string{"slot/tmp"}, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.template, func(t *testing.T) {
 			root := t.TempDir()
 			readOnly := underRoot(root, tc.readonly)
+			if tc.linuxHeaders {
+				readOnly = append(readOnly, "/usr/include")
+			}
 			readWrite := underRoot(root, tc.readwrite)
 			denied := underRoot(root, []string{"cli-home", "copilot-home", "runner-private", "managed-settings"})
 			if tc.denyTmp {
@@ -49,12 +53,20 @@ func TestFilesystemPolicy(t *testing.T) {
 func TestSandboxRestrictions(t *testing.T) {
 	for _, template := range []string{"read-only", "implementation", "integration-test"} {
 		t.Run(template, func(t *testing.T) {
-			var settings struct {
-				Sandbox map[string]json.RawMessage
-			}
+			var settings map[string]json.RawMessage
 			readSettings(t, template, t.TempDir(), &settings)
 
-			assertSettings(t, settings.Sandbox, map[string]any{
+			wantKeys := map[string]any{"sandbox": nil}
+			if template != "read-only" {
+				wantKeys["env"] = nil
+			}
+			assertSettings(t, settings, wantKeys)
+
+			var sandbox map[string]json.RawMessage
+			if err := json.Unmarshal(settings["sandbox"], &sandbox); err != nil {
+				t.Fatalf("decode sandbox: %v", err)
+			}
+			assertSettings(t, sandbox, map[string]any{
 				"enabled":                    true,
 				"allowBypass":                false,
 				"allowDevToolAccess":         false,
@@ -63,7 +75,7 @@ func TestSandboxRestrictions(t *testing.T) {
 				"userPolicy":                 nil, // 詳細は下で検証する。
 			})
 			var policy map[string]json.RawMessage
-			if err := json.Unmarshal(settings.Sandbox["userPolicy"], &policy); err != nil {
+			if err := json.Unmarshal(sandbox["userPolicy"], &policy); err != nil {
 				t.Fatalf("decode userPolicy: %v", err)
 			}
 			assertSettings(t, policy, map[string]any{
