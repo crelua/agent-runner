@@ -53,9 +53,10 @@ type cliSample struct {
 }
 
 var (
-	claudeSample = cliSample{cli: "claude", file: "examples/jobs/claude.json", execMarker: "/ABSOLUTE/PATH/TO/claude"}
-	codexSample  = cliSample{cli: "codex", file: "examples/jobs/codex.json", execMarker: "/ABSOLUTE/PATH/TO/codex"}
-	cliSamples   = []cliSample{claudeSample, codexSample}
+	claudeSample  = cliSample{cli: "claude", file: "examples/jobs/claude.json", execMarker: "/ABSOLUTE/PATH/TO/claude"}
+	codexSample   = cliSample{cli: "codex", file: "examples/jobs/codex.json", execMarker: "/ABSOLUTE/PATH/TO/codex"}
+	copilotSample = cliSample{cli: "copilot", file: "examples/jobs/copilot.json", execMarker: "/ABSOLUTE/PATH/TO/copilot"}
+	cliSamples    = []cliSample{claudeSample, codexSample, copilotSample}
 )
 
 // jobType は工程に対応する当該 CLI の種別名を返す。

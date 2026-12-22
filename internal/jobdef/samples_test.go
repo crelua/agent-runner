@@ -14,7 +14,7 @@ import (
 
 // G05: 実サンプル集合と厳格パーサ。
 
-func TestSamplesDefineFourteenDistinctJobTypes(t *testing.T) {
+func TestSamplesDefineTwentyOneDistinctJobTypes(t *testing.T) {
 	var all []string
 	for _, s := range cliSamples {
 		keys := jobKeys(t, s.raw(t))
@@ -31,8 +31,8 @@ func TestSamplesDefineFourteenDistinctJobTypes(t *testing.T) {
 	}
 
 	slices.Sort(all)
-	if len(slices.Compact(all)) != 14 {
-		t.Errorf("2ファイルの種別和集合が重複なしの14件でない: %v", all)
+	if len(all) != 21 || len(slices.Compact(all)) != 21 {
+		t.Errorf("3ファイルの種別和集合が重複なしの21件でない: %v", all)
 	}
 }
 
@@ -195,7 +195,7 @@ func TestSamplesEmbedIssueNumberOnceAsData(t *testing.T) {
 }
 
 // TestSamplesRejectInvalidPrepareInputs は、パラメータの過不足・NUL と、未準備・基底外の
-// 作業ディレクトリを全14定義が拒否することを確認する。
+// 作業ディレクトリを全21定義が拒否することを確認する。
 func TestSamplesRejectInvalidPrepareInputs(t *testing.T) {
 	tests := []struct {
 		name    string
