@@ -25,7 +25,7 @@ const (
 var (
 	// ErrEmpty は取得できる待機ジョブがないことを示す。
 	ErrEmpty = errors.New("no queued job")
-	// ErrNotFound は指定されたIDのジョブが存在しないことを示す。
+	// ErrNotFound は指定されたIDまたは冪等キーに対応するジョブが存在しないことを示す。
 	ErrNotFound = errors.New("job not found")
 	// ErrEmptyKey は指定された冪等キーが空であることを示す。
 	ErrEmptyKey = errors.New("empty idempotency key")
