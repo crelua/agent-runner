@@ -2,9 +2,12 @@ package httpapi_test
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -14,11 +17,11 @@ import (
 
 // newQueueEnv は実際の SQLite キューを投入・照会・取消の依存先にした API を作る。
 // 取消先はワーカーの代わりにキューの Cancel を直接使う（同じ結果区分の契約を持つ）。
-func newQueueEnv(t *testing.T) (*httpapi.API, *queue.Queue) {
+func newQueueEnv(t *testing.T) (*httpapi.API, *queue.Queue, fixture) {
 	t.Helper()
 
 	f := newFixture(t)
-	q, err := queue.Open(context.Background(), filepath.Join(t.TempDir(), "data"))
+	q, err := queue.Open(t.Context(), filepath.Join(f.root, "data"))
 	if err != nil {
 		t.Fatalf("キューを開けない: %v", err)
 	}
@@ -30,7 +33,7 @@ func newQueueEnv(t *testing.T) (*httpapi.API, *queue.Queue) {
 	if err != nil {
 		t.Fatalf("API を作成できない: %v", err)
 	}
-	return api, q
+	return api, q, f
 }
 
 func serveAPI(api *httpapi.API, req *http.Request) (int, []byte) {
@@ -40,7 +43,7 @@ func serveAPI(api *httpapi.API, req *http.Request) (int, []byte) {
 }
 
 func TestQueueSubmitResendAndConflict(t *testing.T) {
-	api, _ := newQueueEnv(t)
+	api, _, _ := newQueueEnv(t)
 	body := `{"params":{"prompt":"p","mode":"plan"},"type":"review","workDir":"nested/deep","idempotencyKey":"k"}`
 	// キー順・作業ディレクトリの表記が違っても同じ入力なら再送とみなす。
 	resend := `{"type":"review","idempotencyKey":"k","workDir":"nested/./deep","params":{"mode":"plan","prompt":"p"}}`
@@ -71,8 +74,69 @@ func TestQueueSubmitResendAndConflict(t *testing.T) {
 	}
 }
 
+func TestQueueResendAfterWorkDirRemoval(t *testing.T) {
+	api, _, f := newQueueEnv(t)
+	dir := filepath.Join(f.baseDir, "issue-94")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"type":"review","params":{"mode":"plan","prompt":"p"},"workDir":"issue-94","idempotencyKey":"received"}`
+	status, created := serveAPI(api, newRequest(http.MethodPost, "/jobs", body))
+	if status != 201 {
+		t.Fatalf("初回の状態 = %d（本文 %q）", status, created)
+	}
+	id := decodeObject(t, created)["id"].(string)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	same := `{"type":"review","params":{"prompt":"p","mode":"plan"},"workDir":"./issue-94//","idempotencyKey":"received"}`
+	status, resend := serveAPI(api, newRequest(http.MethodPost, "/jobs", same))
+	if status != 200 || string(resend) != string(created) {
+		t.Fatalf("再送の状態 = %d, 本文 = %q（初回の本文 %q）", status, resend, created)
+	}
+	different := `{"type":"review","params":{"mode":"review","prompt":"p"},"workDir":"issue-94","idempotencyKey":"received"}`
+	status, conflict := serveAPI(api, newRequest(http.MethodPost, "/jobs", different))
+	if want := `{"error":{"code":"idempotency_conflict","id":"` + id + `"}}` + "\n"; status != 409 || string(conflict) != want {
+		t.Fatalf("衝突の状態 = %d, 本文 = %q, want %q", status, conflict, want)
+	}
+	unused := `{"type":"review","params":{"mode":"plan","prompt":"p"},"workDir":"issue-94","idempotencyKey":"unused"}`
+	status, rejected := serveAPI(api, newRequest(http.MethodPost, "/jobs", unused))
+	if status != 400 || string(rejected) != `{"error":{"code":"invalid_workdir"}}`+"\n" {
+		t.Fatalf("未使用キーの状態 = %d, 本文 = %q", status, rejected)
+	}
+
+	status, canceled := serveAPI(api, newRequest(http.MethodPost, "/jobs/"+id+"/cancel", ""))
+	if status != 200 {
+		t.Fatalf("取消の状態 = %d（本文 %q）", status, canceled)
+	}
+	assertField(t, decodeObject(t, canceled), "state", "canceled")
+	status, terminal := serveAPI(api, newRequest(http.MethodPost, "/jobs", body))
+	if status != 200 || string(terminal) != string(canceled) {
+		t.Fatalf("終端ジョブへの再送の状態 = %d, 本文 = %q（取消の本文 %q）", status, terminal, canceled)
+	}
+	assertStoredJobCount(t, f, 1)
+}
+
+func assertStoredJobCount(t *testing.T, f fixture, want int) {
+	t.Helper()
+	uri := url.URL{Scheme: "file", Path: filepath.Join(f.root, "data", "queue.db"), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		t.Fatalf("検証用の DB 接続を開けない: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var count int
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM jobs").Scan(&count); err != nil {
+		t.Fatalf("ジョブの件数を取得できない: %v", err)
+	}
+	if count != want {
+		t.Fatalf("ジョブの件数 = %d, want %d", count, want)
+	}
+}
+
 func TestQueueGetAndCancelLifecycle(t *testing.T) {
-	api, q := newQueueEnv(t)
+	api, q, _ := newQueueEnv(t)
 	_, body := serveAPI(api, newRequest(http.MethodPost, "/jobs", `{"type":"noparams","params":{}}`))
 	waiting := decodeObject(t, body)["id"].(string)
 	_, body = serveAPI(api, newRequest(http.MethodPost, "/jobs", `{"type":"noparams","params":{}}`))
@@ -119,7 +183,7 @@ func TestQueueGetAndCancelLifecycle(t *testing.T) {
 
 // 閉じた DB のエラーは生のメッセージを出さず 500 とする。
 func TestQueueClosedDatabase(t *testing.T) {
-	api, q := newQueueEnv(t)
+	api, q, _ := newQueueEnv(t)
 	if err := q.Close(); err != nil {
 		t.Fatal(err)
 	}
