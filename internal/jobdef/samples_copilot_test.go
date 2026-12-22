@@ -73,7 +73,7 @@ func copilotArgv(stage string) []string {
 	default:
 		args = append(args, "--available-tools", "view", "bash")
 	}
-	return append(args, "--model", "gpt-5.4", "--reasoning-effort", "medium")
+	return append(args, "--model", "gpt-6.2-sol", "--reasoning-effort", "medium")
 }
 
 func TestCopilotSamplesStdinContract(t *testing.T) {
