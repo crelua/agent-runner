@@ -35,7 +35,8 @@ var (
 	ErrUnavailable = fmt.Errorf("worker: 停止中: %w", httpapi.ErrUnavailable)
 )
 
-// Store はワーカーが使う永続キューの操作を表す。*queue.Queue が満たす。
+// Store はワーカーが使う永続キューの操作を表す。返すエラーは入力値を含まない。
+// *queue.Queue が満たす。
 type Store interface {
 	Claim(ctx context.Context) (queue.Job, error)
 	Get(ctx context.Context, id string) (queue.Job, error)
@@ -61,7 +62,8 @@ type Options struct {
 	Execute Executor
 	// PollInterval は起床通知がない場合に空のキューを再確認する間隔。0 なら1秒。
 	PollInterval time.Duration
-	// Logger はジョブの開始・終了と障害停止を記録する。子の出力や入力値は記録しない。nil なら出力しない。
+	// Logger はジョブの開始・終了とワーカーの障害・診断を記録する。子の出力や入力値は記録しない。
+	// nil なら出力しない。
 	Logger *slog.Logger
 }
 
@@ -144,36 +146,51 @@ func (w *Worker) Run(ctx context.Context) error {
 	stop := context.AfterFunc(ctx, w.beginStop)
 	defer stop()
 
-	if err := w.loop(ctx); err != nil {
+	if jobID, err := w.loop(ctx); err != nil {
 		w.phase.Store(int32(phaseFaulted))
-		w.logger.Error("worker fault", "event", "worker_fault")
+		attrs := []any{"event", "worker_fault", "cause", err.Error()}
+		if jobID != "" {
+			attrs = append(attrs, "job_id", jobID)
+		}
+		w.logger.Error("worker fault", attrs...)
 		return err
 	}
 	w.phase.Store(int32(phaseStopped))
 	return nil
 }
 
-func (w *Worker) loop(ctx context.Context) error {
+// loop は障害時に、取得済みなら対象ジョブの ID も返す。
+func (w *Worker) loop(ctx context.Context) (string, error) {
+	claimBusy := false
 	// 停止要求はctxの取消で判定する。停止通知の非同期実行を待たずに新規claimを止めるため。
 	for ctx.Err() == nil {
 		// 停止要求でclaimが中断されると結果が不明になるため、取消されないcontextで実行する。
 		job, err := w.store.Claim(context.WithoutCancel(ctx))
 		switch {
-		case err == nil:
-			if err := w.process(ctx, job); err != nil {
-				return err
-			}
-			continue
 		case errors.Is(err, queue.ErrCommit):
-			return fault("claim", err)
-		case errors.Is(err, queue.ErrEmpty), errors.Is(err, queue.ErrBusy):
-			// 待機ジョブなし、またはロック競合でロールバック済み。状態は変わっていない。
+			return "", fault("claim", err)
+		case err == nil, errors.Is(err, queue.ErrEmpty):
+			if claimBusy {
+				w.logger.Info("claim resumed", "event", "claim_resumed", "operation", "claim")
+				claimBusy = false
+			}
+			if err == nil {
+				if err := w.process(ctx, job); err != nil {
+					return job.ID, err
+				}
+				continue
+			}
+		case errors.Is(err, queue.ErrBusy):
+			if !claimBusy {
+				w.logger.Warn("claim deferred", "event", "claim_deferred", "operation", "claim", "cause", err.Error())
+				claimBusy = true
+			}
 		default:
-			return fault("claim", err)
+			return "", fault("claim", err)
 		}
 		w.idle(ctx)
 	}
-	return nil
+	return "", nil
 }
 
 // idle は停止要求・起床通知・再確認間隔のいずれかまで待つ。

@@ -50,7 +50,13 @@ func (w *Worker) Cancel(ctx context.Context, id string) (queue.Job, queue.Cancel
 
 func (w *Worker) notifyIfRequested(ctx context.Context, id string) {
 	job, err := w.store.Get(ctx, id)
-	if err == nil && job.State == queue.Running && job.CancelRequested {
+	if err != nil {
+		// ErrCommit は queue が対象ジョブを特定し、取消処理を行った後にだけ返る。
+		w.logger.Error("cancel recheck failed", "event", "cancel_recheck_failed", "operation", "cancel_recheck",
+			"job_id", id, "cause", err.Error())
+		return
+	}
+	if job.State == queue.Running && job.CancelRequested {
 		w.notify(id)
 	}
 }
