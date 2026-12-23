@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -129,7 +130,7 @@ func TestExecuteExitCode(t *testing.T) {
 			if code != 0 {
 				wantError = "nonzero_exit"
 			}
-			if !result.Started || result.ExitCode == nil || *result.ExitCode != code || result.ErrorCode != wantError {
+			if !result.Started || result.ExitCode == nil || *result.ExitCode != code || result.ErrorCode != wantError || result.Cause != "" {
 				t.Fatalf("result = %+v", result)
 			}
 			if len(f.log(t, result)) != 0 || result.Truncated {
@@ -140,19 +141,47 @@ func TestExecuteExitCode(t *testing.T) {
 }
 
 func TestExecuteStartFailure(t *testing.T) {
-	f := newFixture(t)
-	inv := f.invocation(t, "observe")
-	if err := os.Remove(f.exe); err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct {
+		name       string
+		removeDir  bool
+		replaceExe bool
+		want       error
+	}{
+		{name: "missing_executable", want: syscall.ENOENT},
+		{name: "non_executable", replaceExe: true, want: syscall.EACCES},
+		{name: "missing_work_directory", removeDir: true, want: syscall.ENOENT},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			inv := f.invocationWithMarkers(t)
+			path := f.exe
+			if tc.removeDir {
+				path = inv.Dir
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if tc.replaceExe {
+				if err := os.WriteFile(f.exe, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	result := Execute(testContext(t), inv, "1", f.dataDir)
+			result := Execute(testContext(t), inv, "1", f.dataDir)
 
-	if result.Started || result.ExitCode != nil || result.ErrorCode != "start_failed" {
-		t.Fatalf("result = %+v", result)
-	}
-	if len(f.log(t, result)) != 0 {
-		t.Fatal("unexpected output")
+			if result.Started || result.ExitCode != nil || result.ErrorCode != "start_failed" {
+				t.Fatalf("result = %+v", result)
+			}
+			requireNoMarkers(t, result.Cause)
+			// OS によって作業ディレクトリの障害を chdir または fork/exec として返す。
+			hasPath := strings.Contains(result.Cause, path) || strings.Contains(result.Cause, f.exe)
+			if !strings.Contains(result.Cause, "start command:") || !strings.Contains(result.Cause, tc.want.Error()) || !hasPath {
+				t.Fatalf("cause = %q, want start failure containing %q and an affected path", result.Cause, tc.want)
+			}
+			if len(f.log(t, result)) != 0 {
+				t.Fatal("unexpected output")
+			}
+		})
 	}
 }
 
@@ -161,7 +190,7 @@ func TestExecuteSignalHasNoExitCode(t *testing.T) {
 
 	result := Execute(testContext(t), f.invocation(t, "signal"), "1", f.dataDir)
 
-	if !result.Started || result.ExitCode != nil || result.ErrorCode != "nonzero_exit" {
+	if !result.Started || result.ExitCode != nil || result.ErrorCode != "nonzero_exit" || result.Cause != "" {
 		t.Fatalf("result = %+v", result)
 	}
 }
@@ -191,7 +220,7 @@ func TestExecuteTimeout(t *testing.T) {
 
 	result := Execute(testContext(t), inv, "1", f.dataDir)
 
-	if !result.Started || result.ExitCode != nil || result.ErrorCode != "timeout" || string(f.log(t, result)) != "ready" {
+	if !result.Started || result.ExitCode != nil || result.ErrorCode != "timeout" || result.Cause != "" || string(f.log(t, result)) != "ready" {
 		t.Fatalf("result = %+v", result)
 	}
 }
@@ -213,7 +242,7 @@ func TestExecuteCancellationAfterOutput(t *testing.T) {
 
 	result := execute(ctx, inv, "1", f.dataDir, opener)
 
-	if !result.Started || result.ExitCode != nil || result.ErrorCode != "canceled" || !output.closed {
+	if !result.Started || result.ExitCode != nil || result.ErrorCode != "canceled" || result.Cause != "" || !output.closed {
 		t.Fatalf("result = %+v, closed = %v", result, output.closed)
 	}
 	if string(f.log(t, result)) != "ready" {
@@ -240,6 +269,13 @@ func TestExecuteLogWriteFailure(t *testing.T) {
 			if !result.Started || result.ExitCode != nil || result.ErrorCode != "log_io" || !output.closed {
 				t.Fatalf("result = %+v, closed = %v", result, output.closed)
 			}
+			want := io.ErrShortWrite
+			if writeErr != nil {
+				want = writeErr
+			}
+			if result.Cause != "write job log: "+want.Error() {
+				t.Fatalf("cause = %q, want write failure %q", result.Cause, want)
+			}
 			if string(f.log(t, result)) != "re" {
 				t.Fatal("partial output not preserved")
 			}
@@ -249,7 +285,7 @@ func TestExecuteLogWriteFailure(t *testing.T) {
 
 func TestExecuteLogCloseFailure(t *testing.T) {
 	f := newFixture(t)
-	inv := f.invocation(t, "exit", "0")
+	inv := f.invocationWithMarkers(t)
 	var output *testOutput
 	opener := wrapLog(t, &output, func(w io.Writer, p []byte) (int, error) {
 		return w.Write(p)
@@ -259,6 +295,74 @@ func TestExecuteLogCloseFailure(t *testing.T) {
 
 	if result.ErrorCode != "log_io" || result.ExitCode == nil || *result.ExitCode != 0 || !output.closed {
 		t.Fatalf("result = %+v", result)
+	}
+	log := f.log(t, result)
+	for _, marker := range diagnosticMarkers {
+		if !bytes.Contains(log, []byte(marker)) {
+			t.Fatalf("test marker %q did not reach the child output", marker)
+		}
+	}
+	requireNoMarkers(t, result.Cause)
+	if result.Cause != "close job log: simulated close failure" {
+		t.Fatalf("cause = %q", result.Cause)
+	}
+}
+
+func TestExecuteStartAndCloseFailures(t *testing.T) {
+	f := newFixture(t)
+	inv := f.invocationWithMarkers(t)
+	if err := os.Remove(f.exe); err != nil {
+		t.Fatal(err)
+	}
+	var output *testOutput
+	opener := wrapLog(t, &output, func(w io.Writer, p []byte) (int, error) {
+		return w.Write(p)
+	}, errors.New("simulated close failure"))
+
+	result := execute(testContext(t), inv, "1", f.dataDir, opener)
+
+	if result.Started || result.ExitCode != nil || result.ErrorCode != "log_io" || !output.closed {
+		t.Fatalf("result = %+v, closed = %v", result, output.closed)
+	}
+	if !strings.Contains(result.Cause, "start command:") || !strings.Contains(result.Cause, syscall.ENOENT.Error()) ||
+		!strings.Contains(result.Cause, "close job log: simulated close failure") {
+		t.Fatalf("cause = %q, want both failures", result.Cause)
+	}
+	requireNoMarkers(t, result.Cause)
+}
+
+func TestExecuteWriteAndCloseFailures(t *testing.T) {
+	f := newFixture(t)
+	var output *testOutput
+	opener := wrapLog(t, &output, func(io.Writer, []byte) (int, error) {
+		return 0, errors.New("simulated disk failure")
+	}, errors.New("simulated close failure"))
+
+	result := execute(testContext(t), f.invocation(t, "block"), "1", f.dataDir, opener)
+
+	if !result.Started || result.ErrorCode != "log_io" || !output.closed {
+		t.Fatalf("result = %+v, closed = %v", result, output.closed)
+	}
+	if result.Cause != "write job log: simulated disk failure\nclose job log: simulated close failure" {
+		t.Fatalf("cause = %q, want both failures", result.Cause)
+	}
+}
+
+func TestRunCommandPipeFailure(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(testContext(t))
+	t.Cleanup(cancel)
+	cmd := newCommand(ctx, f.invocation(t, "exit", "0"))
+	cmd.Stdin = iotest.ErrReader(io.ErrUnexpectedEOF)
+	output := &cappedLog{dst: io.Discard, cancel: cancel}
+
+	result, cause := runCommand(ctx, cmd, output)
+
+	if !result.Started || result.ErrorCode != "log_io" || result.ExitCode == nil || *result.ExitCode != 0 || output.err != nil {
+		t.Fatalf("result = %+v, log write error = %v", result, output.err)
+	}
+	if !errors.Is(cause, io.ErrUnexpectedEOF) || !strings.Contains(cause.Error(), "wait for command:") {
+		t.Fatalf("cause = %q, want the pipe failure returned by Wait", cause)
 	}
 }
 
@@ -270,7 +374,7 @@ func TestExecuteAlreadyCanceled(t *testing.T) {
 
 	result := Execute(ctx, inv, "1", f.dataDir)
 
-	if result.Started || result.ExitCode != nil || result.ErrorCode != "canceled" {
+	if result.Started || result.ExitCode != nil || result.ErrorCode != "canceled" || result.Cause != "" {
 		t.Fatalf("result = %+v", result)
 	}
 }
@@ -292,7 +396,7 @@ func TestExecuteCancellationBeforeStartClosesLog(t *testing.T) {
 
 	result := execute(ctx, inv, "1", f.dataDir, opener)
 
-	if result.Started || result.ExitCode != nil || result.ErrorCode != "canceled" || !output.closed {
+	if result.Started || result.ExitCode != nil || result.ErrorCode != "canceled" || result.Cause != "" || !output.closed {
 		t.Fatalf("result = %+v, closed = %v", result, output.closed)
 	}
 	if len(f.log(t, result)) != 0 {
@@ -326,7 +430,7 @@ func TestRunCommandReapsDirectChild(t *testing.T) {
 			})
 			output := &cappedLog{dst: actionWriter{kind: kind, cancel: cancel}, cancel: cancel}
 
-			result := runCommand(ctx, cmd, output)
+			result, _ := runCommand(ctx, cmd, output)
 
 			want := kind
 			if kind == "success" {

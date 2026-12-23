@@ -38,6 +38,11 @@ func runChild(args []string) int {
 	switch args[0] {
 	case "observe":
 		return observeChild()
+	case "observe-diagnostics":
+		if _, err := fmt.Fprint(os.Stderr, "diagnostic-child-output"); err != nil {
+			return 94
+		}
+		return observeChild()
 	case "exit":
 		code, err := strconv.Atoi(args[1])
 		if err != nil {
