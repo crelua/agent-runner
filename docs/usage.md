@@ -92,7 +92,7 @@ openssl rand -hex 32 > "$AR_HOME/private/token.new" && mv "$AR_HOME/private/toke
 
 | 正本の項目 | 記入する内容 |
 |---|---|
-| `agents[agent].stages[工程]` | CLI 実体の絶対パス `executable`、Worktree の親 `baseDir`、固定引数の前後 `argsBefore`・`argsAfter`、環境許可 `envAllow`、期限 `timeoutSeconds`、固定指示 `stdinTemplate`。同一 CLI・工程のプロファイルで共用する |
+| `agents[agent].stages[工程]` | CLI 実体の絶対パス `executable`、Worktree の親 `baseDir`、固定引数の前後 `argsBefore`・`argsAfter`、環境許可 `envAllow`、ジョブログで伏せる環境変数 `envRedact`（任意。[§4.10](#410-ジョブログに残さない値を指定するenvredact)）、期限 `timeoutSeconds`、固定指示 `stdinTemplate`。同一 CLI・工程のプロファイルで共用する |
 | `profiles[profile]` | 参照先の `agent` と、モデル・推論レベル等の固定引数配列 `args`。実行ファイル・権限・期限は工程ベースで管理する |
 | `routes[工程]` | `default` は既定プロファイル、`allow` はプロファイル名から具体的なジョブ種別（type）への対応、任意の `legacy` は旧セレクターから許可済みプロファイルへの対応 |
 
@@ -164,6 +164,7 @@ go run ./tools/profilegen/cmd/profilegen generate -config "$PROFILE_CONFIG" -dir
 
 - `claude.json` は Claude Code `2.1.345` で確認した固定 argv を使う。`-p --bare --restricted --strict-mcp-config --disable-slash-commands --no-session-persistence --permission-mode dontAsk --permission-prompts none` に加え、工程ごとの `--tools`・`--allowedTools`・`--settings`（サンドボックスと環境）を固定している。
 - `envAllow` は `HOME`・`PATH`・`ANTHROPIC_API_KEY`。ジョブの子プロセスはこの 3 つだけを `serve` の環境から受け取る。そのため **`serve` を起動する環境に、`HOME=$AR_CLI_HOME`・`PATH=$AR_PATH`・モデル認証用の `ANTHROPIC_API_KEY` を設定する**。
+- `envRedact` に `ANTHROPIC_API_KEY` を指定しており、ジョブログではこの値を伏せる（[§4.10](#410-ジョブログに残さない値を指定するenvredact)）。
 - `--settings` の `env` に `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` を固定しており、Bash とその子（`go test` が実行するテストを含む）から認証情報を除く。この効果とサンドボックスによる隔離は Linux（bubblewrap）で観測済みである。**macOS では未観測**であり、導入先で確認できない場合は `claude-*` を有効にしない（[§12](#12-導入先で確認する事項未検証事項)）。
 - Linux では `bwrap`（bubblewrap）と `socat` がサービス UID の管理 PATH から解決できること。ないと CLI が起動を拒否するか、Bash が使えない（安全側に失敗する）。
 - `implementation` と `integration-test` は Go のキャッシュと一時ファイルを `AR_SLOT/tmp` 配下に、モジュールを `AR_TRUSTED/gomodcache`（読取専用）に固定し、`GOPROXY=off`・`GOTOOLCHAIN=local`・`GOFLAGS=-mod=readonly`・`GOTELEMETRY=off` で動く。承認済みのモジュールキャッシュを事前に用意する。
@@ -295,6 +296,7 @@ python3 -I AR_TRUSTED/development-workflow/scripts/validate-plan.py AR_SLOT/assi
 **認証と環境**
 
 - `envAllow` は `HOME`・`PATH`・`COPILOT_HOME`・`COPILOT_CACHE_HOME`・`COPILOT_DISABLE_LOGIN_SHELL_ENV`・`COPILOT_GITHUB_TOKEN` の 6 つ。`serve` を起動する環境にすべて設定する（[§5.2](#52-起動)）。未設定の変数はエラーにならず、子に渡らないだけなので、投入前に 6 つとも設定済みであることと、`COPILOT_DISABLE_LOGIN_SHELL_ENV` が `1` であることを照合する。
+- `envRedact` に `COPILOT_GITHUB_TOKEN` を指定しており、ジョブログではこの値を伏せる（[§4.10](#410-ジョブログに残さない値を指定するenvredact)）。CLI 側の `--secret-env-vars` もそのまま使う。
 - `COPILOT_GITHUB_TOKEN` には、権限を最小にした fine-grained PAT を使う。classic PAT（`ghp_`）は CLI が拒否する。macOS 実測では個人アカウントの Account permissions `Copilot Requests: Read-only` のみで認証と推論を確認済みだが、必要な権限の範囲は導入先の契約・組織ポリシーに応じて公式資料と実認証で確かめる。
 - この認証は**フォアグラウンド起動だけ**で使う。配布の LaunchAgent には鍵を渡す手段がない（[§9.1](#91-配置)）。
 - `TMPDIR` を `envAllow` や管理設定の `env` に加えない。渡した場所がサンドボックスから書込可になり、内容も残る。
@@ -339,6 +341,46 @@ python3 -I AR_TRUSTED/development-workflow/scripts/validate-plan.py AR_SLOT/assi
 8. **ツールの可視性**: `allowDevToolAccess` は `false` のままにする。Linux の実測では、隔離内から `/usr/local` が見えず、そこに置いた Go と `python3` は動かなかった。Go・`golangci-lint`・`python3` は、システムの標準領域か `AR_TRUSTED` 配下に置く。`python3` は `-I` でも `jsonschema` 4.x を読めること、書込 2 工程は `/usr/include` のヘッダーと C ツールチェーンを使えることを、隔離内で確かめる。
 
 `AR_TRUSTED` は管理者所有で、全 7 工程から読める。公開してよい承認済みの資材だけを置き、認証情報を含めない。計画レビューは [§4.6](#46-cli-の実体と管理-path) の固定配置の検証器とスキーマを共用し、このジョブだけが `--add-dir AR_TRUSTED` を持つ。
+
+### 4.10 ジョブログに残さない値を指定する（`envRedact`）
+
+ジョブに API キーなどを渡すときは、その環境変数の名前を `envRedact` に書く。子の標準出力と標準エラーに値がそのまま現れると、ジョブログには `[REDACTED]` と記録される。ジョブの起動やログの保存に失敗したときに `serve` のログへ出る `cause` でも、同じ値を伏せる。
+
+```json
+"envAllow": ["HOME", "PATH", "ANTHROPIC_API_KEY"],
+"envRedact": ["ANTHROPIC_API_KEY"]
+```
+
+書くのは値ではなく名前である。正本 `profiles.json` の工程ベースに書き、[§4.3](#43-非稼働の場所で生成照合する) で生成し直す。配布設定では、Claude Code の 7 定義に `ANTHROPIC_API_KEY`、Copilot の 7 定義に `COPILOT_GITHUB_TOKEN` を指定している。Codex の定義は API キーを環境変数で渡さないため、指定していない。
+
+| 書き方 | 動作 |
+|---|---|
+| 省略、または空の配列 | 何も伏せない |
+| `envAllow` にない名前 | `serve` が起動しない。書き間違いに気付けるようにするためで、大文字と小文字も区別する |
+| 同じ名前を 2 回 | `serve` が起動しない |
+| 環境変数が未設定、または値が空 | その名前については何も伏せない。ジョブは実行される |
+| 値が短い | 長さにかかわらず伏せる。無関係な文字まで `[REDACTED]` になってログが読みにくくなるため、短い値や、`HOME`・`PATH` のような秘密でない値は指定しない |
+
+起動しないときは、`startup_failed`（`reason: invalid_job_definitions`）の `detail` に、種別・項目・理由が出る。
+
+```text
+jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にない環境変数名を含む
+```
+
+**伏せられない場合**: 伏せ字は、値がそのまま出てしまったときの保険である。次のものはログやファイルに残る。
+
+- 形が変わった値（Base64 や URL エンコード、JSON のエスケープ、途中での改行、一部だけの表示など）
+- 途中に別の出力が入り込んだ値。標準出力と標準エラーは 1 つのログにまとまるため、同時に書くと起こり得る
+- 値の途中で出力が終わったとき、そこまでの部分
+- ジョブが自分で書いたファイルの中の値。伏せるのは標準出力と標準エラーだけである
+- agent-runner が知らない秘密。`CODEX_HOME` にある CLI の認証情報、ジョブが読んだファイルの中の鍵、`envRedact` に書いていない環境変数など
+
+このため、`envRedact` を指定しても、ジョブログを Issue・PR などの外に出さない（[§8.4](#84-終了報告の受領)）。`[REDACTED]` が見つかったら、CLI やジョブが値を出力したということなので、出力した原因を調べる。終了報告や計画 JSON の中で伏せられると、SHA と長さの照合が合わなくなる。
+
+**稼働中の環境に加えるとき**: [§11.1](#111-設定の更新と-req-0003-からの移行) の手順で、次の 2 点に注意する。
+
+- `envRedact` を含む定義を、この項目に対応していない古い `agent-runner` に読ませると、`未知の項目がある` として起動しない。バイナリと定義を同じ世代で入れ替え、戻すときも一緒に戻す。
+- `envRedact` に名前を加えたり変えたりすると、定義ダイジェストが変わる。入れ替える前に受け付けて待機していたジョブは、`failed`（`errorCode: definition_changed`）になる。待機中のジョブがないことを確かめてから入れ替える。省略と空の配列では、ダイジェストは変わらない。
 
 ## 5. 起動・停止（フォアグラウンド）
 
@@ -466,7 +508,7 @@ ar_curl http://127.0.0.1:8080/jobs/1
 
 - `state` は `queued` → `running` → `succeeded` / `failed` / `canceled`。
 - `errorCode` は失敗の分類（`nonzero_exit`、`timeout`、`start_failed`、`log_io`、`definition_changed`、`invalid_workdir`、`shutdown`、`interrupted` など）。`start_failed` と `log_io` の原因は、応答ではなく `serve` のログに出る（[§11.5](#115-ログから原因を調べる)）。
-- `logRef` は `AGENT_RUNNER_DATA_DIR` からの相対パスで、子の標準出力と標準エラーを合わせて先頭 1 MiB まで保存する。超えた分は捨てられ、`truncated` が `true` になる。終了報告は出力の末尾に出るため、`truncated: true` のときは報告が欠けている（[§8.4](#84-終了報告の受領)）。
+- `logRef` は `AGENT_RUNNER_DATA_DIR` からの相対パスで、子の標準出力と標準エラーを合わせて先頭 1 MiB まで保存する。超えた分は捨てられ、`truncated` が `true` になる。`envRedact` で伏せる場合は、`[REDACTED]` に置き換えたあとの長さで数える（[§4.10](#410-ジョブログに残さない値を指定するenvredact)）。終了報告は出力の末尾に出るため、`truncated: true` のときは報告が欠けている（[§8.4](#84-終了報告の受領)）。
 
 ### 6.5 取消 `POST /jobs/{id}/cancel`
 
@@ -859,7 +901,7 @@ grep '"job_id":"12"' "$AR_HOME/logs/stderr.log"
 - 上の表にない失敗では `cause` は出ない。`nonzero_exit` と `timeout` はジョブログ（`logRef`）を見る。`definition_changed` と `invalid_workdir` は、定義と作業ディレクトリが投入時のままかを確かめる。`4xx` は応答の `code` で判断する。
 - `logRef` の `logs/<id>.log` は、`AGENT_RUNNER_DATA_DIR` を起点とする相対パスである。起点は `serve` のログには出ないため、起動時の環境変数（launchd なら plist）で確かめる。
 
-**外に出すとき**: `serve` のログには、トークン・`params`・標準入力・環境変数の値・冪等キーを出さない。一方、`cause` には絶対パスが含まれることがあり、利用者名やフォルダ構成が分かる。Issue・PR などに書くときは、ログをそのまま貼らず、必要な項目だけを抜き出して秘密や個人情報がないことを確かめる。パスは利用者名の部分だけを `<user>` に置き換え、起点が分かるように残す（例: `/Users/<user>/agent-runner/data`）。ジョブログには CLI の出力がそのまま残り、秘密が混ざっている可能性があるため、投稿しない（[§8.4](#84-終了報告の受領)）。
+**外に出すとき**: `serve` のログには、トークン・`params`・標準入力・環境変数の値・冪等キーを出さない。一方、`cause` には絶対パスが含まれることがあり、利用者名やフォルダ構成が分かる。Issue・PR などに書くときは、ログをそのまま貼らず、必要な項目だけを抜き出して秘密や個人情報がないことを確かめる。パスは利用者名の部分だけを `<user>` に置き換え、起点が分かるように残す（例: `/Users/<user>/agent-runner/data`）。ジョブログには CLI の出力が残り、`envRedact` を指定していても秘密が混ざっている可能性があるため、投稿しない（[§4.10](#410-ジョブログに残さない値を指定するenvredact)・[§8.4](#84-終了報告の受領)）。
 
 ## 12. 導入先で確認する事項（未検証事項）
 
