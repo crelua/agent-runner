@@ -51,9 +51,11 @@ func execute(ctx context.Context, inv jobdef.Invocation, id, dataDir string, ope
 		return result
 	}
 
+	cmd := newCommand(ctx, inv)
+	values := newRedactValues(cmd.Env, inv.EnvRedact)
 	file, ref, err := open(dataDir, id)
 	if err != nil {
-		return Result{ErrorCode: "log_io", Cause: fmt.Sprintf("open job log: %v", err)}
+		return Result{ErrorCode: "log_io", Cause: values.diagnostic(fmt.Sprintf("open job log: %v", err))}
 	}
 	var cause error
 	defer func() {
@@ -62,12 +64,12 @@ func execute(ctx context.Context, inv jobdef.Invocation, id, dataDir string, ope
 			cause = errors.Join(cause, fmt.Errorf("close job log: %w", err))
 		}
 		if result.ErrorCode == "start_failed" || result.ErrorCode == "log_io" {
-			result.Cause = cause.Error()
+			result.Cause = values.diagnostic(cause.Error())
 		}
 	}()
 
 	output := &cappedLog{dst: file, cancel: cancel}
-	result, cause = runCommand(ctx, newCommand(ctx, inv), output)
+	result, cause = runCommand(ctx, cmd, output, values)
 	result.LogRef = &ref
 	return result
 }
@@ -90,10 +92,15 @@ func newCommand(ctx context.Context, inv jobdef.Invocation) *exec.Cmd {
 }
 
 // runCommand はクローズ後に分類を確定できるよう、診断を結果と別に返す。
-func runCommand(ctx context.Context, cmd *exec.Cmd, output *cappedLog) (Result, error) {
+func runCommand(ctx context.Context, cmd *exec.Cmd, output *cappedLog, values redactValues) (Result, error) {
+	var writer io.Writer = output
+	redacted := &redactingLog{dst: output, values: values}
+	if len(values) != 0 {
+		writer = redacted
+	}
 	// 同じ比較可能なWriterを指定するとexecが共通パイプへ直列にコピーする。
-	cmd.Stdout = output
-	cmd.Stderr = output
+	cmd.Stdout = writer
+	cmd.Stderr = writer
 	if err := cmd.Start(); err != nil {
 		code := "start_failed"
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -107,6 +114,9 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, output *cappedLog) (Result, 
 	}
 
 	err := cmd.Wait()
+	ctxErr := ctx.Err()
+	// Wait の後ならコピー処理は終了済みで、末尾とログ結果を確定できる。
+	redacted.finish()
 	result := Result{Started: true, Truncated: output.truncated}
 	if cmd.ProcessState != nil {
 		if code := cmd.ProcessState.ExitCode(); code >= 0 {
@@ -114,7 +124,7 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, output *cappedLog) (Result, 
 		}
 	}
 	var cause error
-	result.ErrorCode, cause = commandCompletion(ctx.Err(), err, output.err)
+	result.ErrorCode, cause = commandCompletion(ctxErr, err, output.err)
 	return result, cause
 }
 

@@ -91,6 +91,11 @@ func runChild(mode string) int {
 	switch mode {
 	case "exit0":
 		return 0
+	case "redact":
+		if _, err := fmt.Fprint(os.Stderr, ":"+os.Getenv("G03_SECRET")+":"+record.Allowed); err != nil {
+			return 95
+		}
+		return 0
 	case "exit3":
 		return 3
 	case "block":
@@ -140,6 +145,11 @@ type testEnv struct {
 // newEnv は隔離した構成を作成する。データディレクトリは serve が作成する。
 func newEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newEnvWithJob(t, nil)
+}
+
+func newEnvWithJob(t *testing.T, configure func(map[string]any)) *testEnv {
+	t.Helper()
 	root := t.TempDir()
 	baseDir := filepath.Join(root, "base")
 	if err := os.Mkdir(baseDir, 0o700); err != nil {
@@ -154,7 +164,7 @@ func newEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 
-	definitions := map[string]any{"jobs": map[string]any{"g07": map[string]any{
+	job := map[string]any{
 		"executable":     executable,
 		"baseDir":        baseDir,
 		"args":           []string{childArg, "{{mode}}"},
@@ -162,7 +172,11 @@ func newEnv(t *testing.T) *testEnv {
 		"parameters":     map[string]any{"mode": []string{"exit0", "exit3", "block"}, "label": nil},
 		"envAllow":       []string{"G07_ALLOWED"},
 		"timeoutSeconds": 120,
-	}}}
+	}
+	if configure != nil {
+		configure(job)
+	}
+	definitions := map[string]any{"jobs": map[string]any{"g07": job}}
 	data, err := json.Marshal(definitions)
 	if err != nil {
 		t.Fatal(err)
