@@ -249,3 +249,183 @@ func TestShutdownDrainsActiveRequestWithFullConnectionLimit(t *testing.T) {
 		}
 	})
 }
+
+func TestWaitLogsHTTPServeFaultOnce(t *testing.T) {
+	tests := []struct {
+		name      string
+		serveErr  error
+		wantCause string
+	}{
+		{
+			name:      "明示的なエラー",
+			serveErr:  errors.New("accept failed: simulated"),
+			wantCause: "accept failed: simulated",
+		},
+		{
+			name:      "nil エラーによる想定外の終了",
+			serveErr:  nil,
+			wantCause: "http: 想定外の終了",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &syncBuffer{}
+			svc, _ := newFaultService(t, logs)
+			svc.stopWorker = func() {
+				svc.workerDone <- nil
+			}
+
+			svc.serveDone <- tt.serveErr
+			code := svc.wait(t.Context())
+
+			if code != exitFailure {
+				t.Fatalf("終了コード = %d, want %d", code, exitFailure)
+			}
+			events := decodeLogLines(t, logs.String())
+			var count int
+			for _, ev := range events {
+				if ev["event"] == "serve_fault" && ev["reason"] == "http_serve_failed" {
+					count++
+					if ev["cause"] != tt.wantCause {
+						t.Fatalf("http_serve_failed cause = %v, want %q", ev["cause"], tt.wantCause)
+					}
+				}
+			}
+			if count != 1 {
+				t.Fatalf("http_serve_failed 記録回数 = %d, want 1\n%s", count, logs.String())
+			}
+		})
+	}
+}
+
+func TestShutdownLogsServeFailureOnce(t *testing.T) {
+	logs := &syncBuffer{}
+	svc, _ := newFaultService(t, logs)
+	ctx, cancel := context.WithCancel(t.Context())
+	svc.shutdownHTTPHook = func(ctx context.Context) error {
+		if err := svc.server.Shutdown(ctx); err != nil {
+			return err
+		}
+		if err := <-svc.serveDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		svc.serveDone <- errors.New("serve loop broken")
+		return nil
+	}
+	svc.workerDone <- nil
+
+	cancel()
+	code := svc.wait(ctx)
+
+	if code != exitFailure {
+		t.Fatalf("終了コード = %d, want %d", code, exitFailure)
+	}
+	events := decodeLogLines(t, logs.String())
+	var count int
+	for _, ev := range events {
+		if ev["event"] == "serve_fault" && ev["reason"] == "http_serve_failed" {
+			count++
+			if ev["cause"] != "serve loop broken" {
+				t.Fatalf("http_serve_failed cause = %v, want %q", ev["cause"], "serve loop broken")
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("http_serve_failed 記録回数 = %d, want 1\n%s", count, logs.String())
+	}
+}
+
+func TestShutdownLogsCloseFailuresWithCause(t *testing.T) {
+	tests := []struct {
+		name      string
+		setup     func(svc *service)
+		wantEvent string
+		wantCause string
+	}{
+		{
+			name: "HTTP切断の失敗",
+			setup: func(svc *service) {
+				svc.shutdownHTTPHook = func(context.Context) error {
+					return context.DeadlineExceeded
+				}
+				svc.closeHTTPHook = func() error {
+					_ = svc.server.Close()
+					return errors.New("simulated http close error")
+				}
+			},
+			wantEvent: "http_close_failed",
+			wantCause: "simulated http close error",
+		},
+		{
+			name: "DB終了の失敗",
+			setup: func(svc *service) {
+				svc.closeQueueHook = func() error {
+					return errors.New("simulated queue close error")
+				}
+			},
+			wantEvent: "queue_close_failed",
+			wantCause: "simulated queue close error",
+		},
+		{
+			name: "待受解放の失敗",
+			setup: func(svc *service) {
+				svc.releaseListenerHook = func() error {
+					return errors.New("simulated listener release error")
+				}
+			},
+			wantEvent: "listener_release_failed",
+			wantCause: "simulated listener release error",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &syncBuffer{}
+			svc, _ := newFaultService(t, logs)
+			tt.setup(svc)
+			ctx, cancel := context.WithCancel(t.Context())
+			svc.workerDone <- nil
+
+			cancel()
+			code := svc.wait(ctx)
+
+			if code != exitFailure {
+				t.Fatalf("終了コード = %d, want %d", code, exitFailure)
+			}
+			events := decodeLogLines(t, logs.String())
+			var matched int
+			var stopped bool
+			for _, ev := range events {
+				if ev["event"] == tt.wantEvent {
+					matched++
+					if ev["cause"] != tt.wantCause {
+						t.Fatalf("%s cause = %v, want %q", tt.wantEvent, ev["cause"], tt.wantCause)
+					}
+				}
+				if ev["event"] == "serve_stopped" && ev["result"] == "failure" {
+					stopped = true
+				}
+			}
+			if matched != 1 || !stopped {
+				t.Fatalf("%s の記録不足 (matched=%d, stopped=%t):\n%s", tt.wantEvent, matched, stopped, logs.String())
+			}
+		})
+	}
+}
+
+func decodeLogLines(t *testing.T, text string) []map[string]any {
+	t.Helper()
+	if strings.Contains(text, internalToken) {
+		t.Fatalf("ログに認証トークンが含まれる:\n%s", text)
+	}
+	var events []map[string]any
+	for line := range strings.Lines(text) {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("構造化されていないログ行: %s", line)
+		}
+		events = append(events, event)
+	}
+	return events
+}

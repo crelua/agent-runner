@@ -4,6 +4,7 @@ package main_test
 
 import (
 	"bufio"
+	"database/sql"
 	"errors"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/crelua/agent-runner/internal/queue"
+	_ "modernc.org/sqlite"
 )
 
 func TestServeStopsGracefullyOnSignal(t *testing.T) {
@@ -220,8 +222,12 @@ func TestServeRejectsSecondInstanceWithoutTouchingState(t *testing.T) {
 	if code == 0 {
 		t.Fatal("同一ポートの二重起動が正常終了した")
 	}
-	if failed := second.requireEvent(t, "startup_failed"); failed["reason"] != "listen_failed" {
+	failed := second.requireEvent(t, "startup_failed")
+	if failed["reason"] != "listen_failed" {
 		t.Fatalf("startup_failed = %v", failed)
+	}
+	if cause, ok := failed["cause"].(string); !ok || cause == "" {
+		t.Fatalf("listen_failed に cause がない: %v", failed)
 	}
 	if _, ok := findEvent(second.logEvents(t), "jobs_recovered"); ok {
 		t.Fatal("拒否された二重起動が running を回収した")
@@ -472,4 +478,165 @@ func deref[T any](p *T) T {
 		return zero
 	}
 	return *p
+}
+
+func TestServeLogsCauseOnStartupFailure(t *testing.T) {
+	tests := []struct {
+		name       string
+		setup      func(t *testing.T, e *testEnv)
+		wantReason string
+		wantCause  string
+	}{
+		{
+			name: "保存先の権限が広い",
+			setup: func(t *testing.T, e *testEnv) {
+				t.Helper()
+				if err := os.MkdirAll(e.dataDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(e.dataDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantReason: "queue_open_failed",
+			wantCause:  "owner-only",
+		},
+		{
+			name: "保存先を作れない",
+			setup: func(t *testing.T, e *testEnv) {
+				t.Helper()
+				if err := os.WriteFile(e.dataDir, []byte("not-a-dir"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantReason: "queue_open_failed",
+			wantCause:  "create queue data directory",
+		},
+		{
+			name: "DBの版が違う",
+			setup: func(t *testing.T, e *testEnv) {
+				setupVersionMismatchDB(t, e.dataDir)
+			},
+			wantReason: "queue_open_failed",
+			wantCause:  "999",
+		},
+		{
+			name: "DBの回収に失敗",
+			setup: func(t *testing.T, e *testEnv) {
+				setupRecoverFailureDB(t, e.dataDir)
+			},
+			wantReason: "recover_failed",
+			wantCause:  "recover blocked",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			tt.setup(t, e)
+
+			inst := launch(t, e)
+			code := inst.awaitExit(t)
+
+			if code == 0 {
+				t.Fatal("起動失敗で正常終了した")
+			}
+			failed := inst.requireEvent(t, "startup_failed")
+			if failed["reason"] != tt.wantReason {
+				t.Fatalf("startup_failed reason = %v, want %s", failed["reason"], tt.wantReason)
+			}
+			cause, ok := failed["cause"].(string)
+			if !ok || !strings.Contains(cause, tt.wantCause) {
+				t.Fatalf("startup_failed cause = %v, want containing %q", failed["cause"], tt.wantCause)
+			}
+		})
+	}
+}
+
+func setupVersionMismatchDB(t *testing.T, dataDir string) {
+	t.Helper()
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db := openTestSQLite(t, filepath.Join(dataDir, "queue.db"))
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	if _, err := db.ExecContext(t.Context(), "PRAGMA user_version = 999"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setupRecoverFailureDB(t *testing.T, dataDir string) {
+	t.Helper()
+	q, err := queue.Open(t.Context(), dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Enqueue(t.Context(), queue.Submission{
+		Type:             "g07",
+		Params:           map[string]string{"mode": "exit0", "label": "recover-target"},
+		DefinitionDigest: "digest",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Claim(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db := openTestSQLite(t, filepath.Join(dataDir, "queue.db"))
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER block_recover BEFORE UPDATE ON jobs BEGIN SELECT RAISE(ABORT, 'recover blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openTestSQLite(t *testing.T, dbPath string) *sql.DB {
+	t.Helper()
+	file, err := os.OpenFile(dbPath, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestServeLogsDoNotLeakInputsOrSecrets(t *testing.T) {
+	e := newEnv(t)
+	inst := start(t, e)
+	const paramMarker = "g07-param-secret-marker-9a1b"
+	const idemMarker = "g07-idem-secret-marker-7c3d"
+
+	created := inst.submit(t, "exit3", paramMarker, idemMarker, http.StatusCreated)
+	replayed := inst.submit(t, "exit3", paramMarker, idemMarker, http.StatusOK)
+	inst.awaitState(t, created.ID, "failed")
+	code := inst.signal(t, syscall.SIGTERM)
+
+	if code != 0 {
+		t.Fatalf("終了コード = %d\n%s", code, inst.stderr.String())
+	}
+	if replayed.ID != created.ID {
+		t.Fatalf("再送 ID = %s, want %s", replayed.ID, created.ID)
+	}
+	records := e.runs(t)
+	if len(records) != 1 || records[0].Label != paramMarker {
+		t.Fatalf("パラメータが対象処理に渡っていない: %+v", records)
+	}
+	inst.requireEvent(t, "serve_started")
+	inst.requireEvent(t, "serve_stopped")
 }

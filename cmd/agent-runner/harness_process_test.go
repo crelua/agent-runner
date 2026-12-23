@@ -205,11 +205,12 @@ func freePort(t *testing.T) int {
 
 // instance は起動した serve プロセスを表す。
 type instance struct {
-	env    *testEnv
-	cmd    *exec.Cmd
-	stderr *lockedBuffer
-	done   chan struct{}
-	code   int
+	env           *testEnv
+	cmd           *exec.Cmd
+	stderr        *lockedBuffer
+	done          chan struct{}
+	code          int
+	secretMarkers []string
 }
 
 // lockedBuffer はプロセスの標準エラーを並行に読めるよう保護する。
@@ -385,8 +386,15 @@ func submitBody(t *testing.T, mode, label, key string) string {
 }
 
 // submit はジョブを投入し、期待した状態で受理されたジョブを返す。
+// 投入したパラメータと冪等キーはログ漏洩検査の目印として記録する。
 func (i *instance) submit(t *testing.T, mode, label, key string, want int) jobView {
 	t.Helper()
+	if label != "" {
+		i.secretMarkers = append(i.secretMarkers, label)
+	}
+	if key != "" {
+		i.secretMarkers = append(i.secretMarkers, key)
+	}
 	status, data := i.request(t, http.MethodPost, "/jobs", submitBody(t, mode, label, key), nil)
 	if status != want {
 		t.Fatalf("POST /jobs = %d %s, want %d", status, data, want)
@@ -511,7 +519,7 @@ func killOrphan(t *testing.T, pid int) {
 	awaitGone(t, pid)
 }
 
-// logEvents は serve の標準エラーを JSON 行として解釈し、全行が構造化され秘密値を含まないことを確認する。
+// logEvents は serve の標準エラーを JSON 行として解釈し、全行が構造化され秘密値・入力値を含まないことを確認する。
 func (i *instance) logEvents(t *testing.T) []map[string]any {
 	t.Helper()
 	text := i.stderr.String()
@@ -520,6 +528,11 @@ func (i *instance) logEvents(t *testing.T) []map[string]any {
 	}
 	if strings.Contains(text, "denied-value") || strings.Contains(text, "allowed-value") {
 		t.Fatalf("サービスログに環境変数の値が含まれる:\n%s", text)
+	}
+	for _, marker := range i.secretMarkers {
+		if strings.Contains(text, marker) {
+			t.Fatalf("サービスログに入力値（%q）が含まれる:\n%s", marker, text)
+		}
 	}
 	var events []map[string]any
 	for line := range strings.Lines(text) {
