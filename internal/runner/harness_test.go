@@ -36,6 +36,8 @@ func TestMain(m *testing.M) {
 
 func runChild(args []string) int {
 	switch args[0] {
+	case "redact":
+		return runRedactionChild(args[1])
 	case "observe":
 		return observeChild()
 	case "observe-diagnostics":
