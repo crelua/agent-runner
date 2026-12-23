@@ -146,7 +146,7 @@ func TestSubmitRejectedWorkDirMatchFailures(t *testing.T) {
 
 			assertError(t, rec, tc.status, tc.code)
 			e.assertMatchOnly(t, "review", "missing", "key-marker", map[string]string{"mode": "plan", "prompt": "input-marker"})
-			assertNoRawError(t, rec.Body.String(), e.logs.String())
+			assertNoRawError(t, rec.Body.String())
 			assertMatchOutputRedacted(t, rec.Body.String(), e.logs.String(), e.root)
 		})
 	}
