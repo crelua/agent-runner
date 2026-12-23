@@ -59,6 +59,9 @@ func TestCodexSamplesPrepareFixedInvocation(t *testing.T) {
 			if want := []string{"HOME", "CODEX_HOME", "PATH"}; !slices.Equal(inv.EnvAllow, want) {
 				t.Errorf("envAllow = %v; want %v", inv.EnvAllow, want)
 			}
+			if len(inv.EnvRedact) != 0 {
+				t.Errorf("envRedact = %v; want empty", inv.EnvRedact)
+			}
 			if !inv.HasStdin {
 				t.Error("固定指示が標準入力で渡されない")
 			}

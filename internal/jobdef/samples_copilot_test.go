@@ -28,6 +28,9 @@ func TestCopilotSamplesPrepareFixedInvocation(t *testing.T) {
 			if !slices.Equal(inv.EnvAllow, wantEnv) {
 				t.Errorf("envAllow = %q; want %q", inv.EnvAllow, wantEnv)
 			}
+			if want := []string{"COPILOT_GITHUB_TOKEN"}; !slices.Equal(inv.EnvRedact, want) {
+				t.Errorf("envRedact = %q; want %q", inv.EnvRedact, want)
+			}
 			// 完全一致により、Go 環境の上書きや追加の許可フラグも検出する。
 			if want := copilotArgv(stage); !slices.Equal(inv.Args, want) {
 				t.Errorf("argv = %q;\nwant %q", inv.Args, want)
