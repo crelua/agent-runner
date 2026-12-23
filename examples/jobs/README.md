@@ -21,6 +21,16 @@ for agent in codex claude copilot; do
 done
 ```
 
+## 出力の伏せ字（`envRedact`）
+
+`profiles.json` では、`envAllow` で API キーやトークンを子プロセスへ渡している定義だけに `envRedact` を指定し、標準出力・標準エラーのログに元の値が残らないようにしています。
+
+- **Claude Code（7 定義）**: `envRedact` に `ANTHROPIC_API_KEY` を指定しています。
+- **GitHub Copilot CLI（7 定義）**: `envRedact` に `COPILOT_GITHUB_TOKEN` を指定しています（`--secret-env-vars=COPILOT_GITHUB_TOKEN` はそのまま維持しています）。
+- **Codex CLI（7 定義）**: `envAllow` で秘密情報を渡していないため、`envRedact` は指定していません。
+
+伏せ字は保険であり、形が変わった値や途中で切れた値はログに残り得るため、ジョブログを外部へ出さない運用は引き続き維持します。
+
 ## GitHub Copilot CLI の導入前提
 
 `copilot-*` は、[運用ガイド §12](../../docs/usage.md#12-導入先で確認する事項未検証事項) の Copilot の項目を導入先で確認するまで有効にしません。導入先の契約・課金条件や全 7 工程を通した実認証・OS 隔離は導入環境ごとに確認が必要です。導入しない場合や確認できない場合は、[§4.2](../../docs/usage.md#42-導入先の正本を準備する) に従って正本から取り除きます。手順と照合項目の詳細は [§4.9](../../docs/usage.md#49-github-copilot-cli-の導入前提) にあります。
