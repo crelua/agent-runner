@@ -89,6 +89,7 @@ curl -fsS -H "Authorization: Bearer $AGENT_RUNNER_TOKEN" \
 - `examples/jobs/`: [公式プロファイル設定と CLI 別の生成サンプル](examples/jobs/README.md)、および最小サンプル [minimal.json](examples/jobs/minimal.json)
 - `examples/workflows/`: self-hosted runner 向けの投入ワークフローと認可スクリプト
 - `examples/launchd/`: macOS の LaunchAgent 例と起動ラッパー
+- `examples/systemd/`: Linux の systemd ユニット例（[手順](examples/systemd/README.md)）
 
 ## ドキュメント
 

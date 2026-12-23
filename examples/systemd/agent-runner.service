@@ -1,0 +1,38 @@
+[Unit]
+Description=agent-runner local job runner
+After=network.target
+
+[Service]
+Type=simple
+# システムサービスとして動かす場合は専用のサービスユーザーを指定する。
+# systemctl --user で動かす場合は User / Group 行を削除する。
+User=agent-runner
+Group=agent-runner
+
+# 作成するファイル・ディレクトリの権限を制限する（8進 0077）。
+UMask=0077
+
+# 非秘密の設定のみを記述する。AGENT_RUNNER_TOKEN や API キーをここへ書かない。
+Environment=AGENT_RUNNER_ADDR=127.0.0.1
+Environment=AGENT_RUNNER_PORT=8080
+Environment=AGENT_RUNNER_DATA_DIR=/ABSOLUTE/PATH/agent-runner/data
+Environment=AGENT_RUNNER_CONFIG=/ABSOLUTE/PATH/agent-runner/jobs.json
+# ジョブ CLI 用に管理 PATH / HOME を固定する場合は以下を有効化して設定する。
+# Environment=HOME=/ABSOLUTE/PATH/agent-runner/cli-home
+# Environment=PATH=/usr/local/bin:/usr/bin:/bin
+
+# トークンファイルを検証してから serve を exec する共通ラッパーを起動する。
+ExecStart=/ABSOLUTE/PATH/agent-runner/libexec/agent-runner-serve.sh
+
+Restart=on-failure
+RestartSec=10s
+
+# HTTP drain（10秒）に子プロセスの回収と SQLite 終了処理の余裕を加える。
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
