@@ -9,6 +9,8 @@ import (
 	"maps"
 	"strconv"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 const jobColumns = `id, type, params, work_dir, definition_digest, idempotency_key,
@@ -204,6 +206,10 @@ func jobByID(ctx context.Context, tx *sql.Tx, id string) (Job, error) {
 }
 
 func scanJob(row *sql.Row) (Job, error) {
+	if err := row.Err(); err != nil {
+		return Job{}, err
+	}
+
 	var job Job
 	var id, created int64
 	var started, finished sql.Null[int64]
@@ -211,10 +217,17 @@ func scanJob(row *sql.Row) (Job, error) {
 	if err := row.Scan(&id, &job.Type, &params, &job.WorkDir, &job.DefinitionDigest,
 		&job.IdempotencyKey, &job.State, &job.CancelRequested, &created, &started, &finished,
 		&job.ExitCode, &job.ErrorCode, &job.LogRef, &job.Truncated); err != nil {
-		return Job{}, err
+		// 行の取得・終了時のエラーと公開区分に使うエラーは保持する。
+		var sqliteErr *sqlite.Error
+		if errors.As(err, &sqliteErr) || errors.Is(err, sql.ErrNoRows) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return Job{}, err
+		}
+		// 列変換エラーには保存値が含まれることがある。
+		return Job{}, errors.New("read stored job columns")
 	}
 	if err := json.Unmarshal([]byte(params), &job.Params); err != nil {
-		return Job{}, fmt.Errorf("decode stored job parameters: %w", err)
+		return Job{}, errors.New("decode stored job parameters")
 	}
 	job.ID = strconv.FormatInt(id, 10)
 	job.CreatedAt = time.Unix(0, created).UTC()

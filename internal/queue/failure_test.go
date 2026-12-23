@@ -22,10 +22,11 @@ func TestBusyWriterReturnsNoEnqueueResult(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tx.Rollback() })
 
-	got, err := second.Enqueue(t.Context(), Submission{Type: "build", WorkDir: "."})
-	if got.Created || got.Job.ID != "" || !errors.Is(err, ErrBusy) || errors.Is(err, ErrCommit) {
+	got, err := second.Enqueue(t.Context(), markedSubmission())
+	if got.Created || got.Job.ID != "" || !errors.Is(err, ErrBusy) || !isSQLiteCode(err, sqlite3.SQLITE_BUSY) || errors.Is(err, ErrCommit) {
 		t.Fatalf("locked enqueue = %+v, %v", got, err)
 	}
+	assertQueueErrorMessage(t, err, "enqueue: queue database busy: database is locked (5) (SQLITE_BUSY)")
 	if got := getTestJob(t, second, job.ID); !reflect.DeepEqual(got, job) {
 		t.Fatalf("WAL read during writer lock = %+v, want %+v", got, job)
 	}
@@ -65,7 +66,7 @@ func TestRecoverRollsBackOnUpdateFailure(t *testing.T) {
 
 func TestFinishDoesNotPublishResultOnSQLiteCommitFailure(t *testing.T) {
 	q, dir := newTestQueue(t)
-	job := enqueueTestJob(t, q)
+	job := enqueueMatchTestJob(t, q, markedSubmission())
 	claimTestJob(t, q, job.ID)
 	if _, disposition, err := q.Cancel(t.Context(), job.ID); err != nil || disposition != CancelRequested {
 		t.Fatalf("cancel before finish = %v, %v", disposition, err)
@@ -83,6 +84,7 @@ func TestFinishDoesNotPublishResultOnSQLiteCommitFailure(t *testing.T) {
 		t.Fatalf("finish = %+v, %v", got, err)
 	}
 
+	assertQueueErrorMessage(t, err, "finish: queue commit not confirmed: constraint failed: FOREIGN KEY constraint failed (787)")
 	if got := getTestJob(t, q, job.ID); !reflect.DeepEqual(got, pending) {
 		t.Fatalf("read after failed commit = %+v, want %+v", got, pending)
 	}
