@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +40,16 @@ func TestExecuteRejectsUnsafeLogDirectory(t *testing.T) {
 			if result.Started || result.ExitCode != nil || result.LogRef != nil || result.ErrorCode != "log_io" {
 				t.Fatalf("result = %+v", result)
 			}
+			want := "log directory must be owner-only"
+			switch name {
+			case "file_logs":
+				want = filepath.Join(f.dataDir, "logs")
+			case "relative_data":
+				want = "log data directory must be absolute"
+			}
+			if !strings.Contains(result.Cause, "open job log:") || !strings.Contains(result.Cause, want) {
+				t.Fatalf("cause = %q, want open failure containing %q", result.Cause, want)
+			}
 		})
 	}
 }
@@ -65,6 +76,9 @@ func TestExecutePreservesExistingLog(t *testing.T) {
 			if result.Started || result.ErrorCode != "log_io" || result.LogRef != nil {
 				t.Fatalf("result = %+v", result)
 			}
+			if !strings.Contains(result.Cause, "open job log:") || !strings.Contains(result.Cause, path) {
+				t.Fatalf("cause = %q, want open failure for %q", result.Cause, path)
+			}
 			got, err := os.ReadFile(target)
 			if err != nil || !bytes.Equal(got, []byte("original")) {
 				t.Fatalf("existing log changed: %q, %v", got, err)
@@ -80,7 +94,7 @@ func TestExecuteRejectsInvalidLogID(t *testing.T) {
 
 			result := Execute(testContext(t), f.invocation(t, "observe"), id, f.dataDir)
 
-			if result.Started || result.LogRef != nil || result.ErrorCode != "log_io" {
+			if result.Started || result.LogRef != nil || result.ErrorCode != "log_io" || result.Cause != "open job log: invalid log id" {
 				t.Fatalf("result = %+v", result)
 			}
 		})

@@ -5,6 +5,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -15,7 +16,7 @@ import (
 )
 
 // Result は直接子のWaitとログのクローズが完了した実行結果を表す。
-// 子の出力や生のOSエラーは含めず、DB・HTTP・サービスログへの流出を防ぐ。
+// 子の出力はログファイルに保存する。
 type Result struct {
 	Started bool
 	// ExitCode は通常終了時の終了コード。未起動・シグナル停止等で取得不能ならnil。
@@ -23,6 +24,10 @@ type Result struct {
 	// ErrorCode は成功時に空、失敗時にstart_failed・nonzero_exit・timeout・log_io、
 	// 親contextの取消時にcanceled。取消・shutdownの永続状態への写像は呼び出し元が行う。
 	ErrorCode string
+	// Cause は start_failed・log_io の運用ログ用診断で、他の結果では空になる。
+	// OS のエラーとパスを含むことがある。
+	// 引数、標準入力、環境変数の値、子の出力は含めない。DB・HTTP 応答には使用しない。
+	Cause string
 	// LogRef は作成したログのデータディレクトリ相対参照。作成不能ならnil。
 	LogRef    *string
 	Truncated bool
@@ -48,16 +53,21 @@ func execute(ctx context.Context, inv jobdef.Invocation, id, dataDir string, ope
 
 	file, ref, err := open(dataDir, id)
 	if err != nil {
-		return Result{ErrorCode: "log_io"}
+		return Result{ErrorCode: "log_io", Cause: fmt.Sprintf("open job log: %v", err)}
 	}
+	var cause error
 	defer func() {
 		if err := file.Close(); err != nil {
 			result.ErrorCode = "log_io"
+			cause = errors.Join(cause, fmt.Errorf("close job log: %w", err))
+		}
+		if result.ErrorCode == "start_failed" || result.ErrorCode == "log_io" {
+			result.Cause = cause.Error()
 		}
 	}()
 
 	output := &cappedLog{dst: file, cancel: cancel}
-	result = runCommand(ctx, newCommand(ctx, inv), output)
+	result, cause = runCommand(ctx, newCommand(ctx, inv), output)
 	result.LogRef = &ref
 	return result
 }
@@ -79,16 +89,21 @@ func newCommand(ctx context.Context, inv jobdef.Invocation) *exec.Cmd {
 	return cmd
 }
 
-func runCommand(ctx context.Context, cmd *exec.Cmd, output *cappedLog) Result {
+// runCommand はクローズ後に分類を確定できるよう、診断を結果と別に返す。
+func runCommand(ctx context.Context, cmd *exec.Cmd, output *cappedLog) (Result, error) {
 	// 同じ比較可能なWriterを指定するとexecが共通パイプへ直列にコピーする。
 	cmd.Stdout = output
 	cmd.Stderr = output
 	if err := cmd.Start(); err != nil {
 		code := "start_failed"
-		if ctx.Err() != nil {
-			code = contextCode(ctx.Err())
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			code = contextCode(ctxErr)
+			if errors.Is(err, ctxErr) {
+				return Result{ErrorCode: code}, nil
+			}
 		}
-		return Result{ErrorCode: code}
+		// cmd.String や ExitError の出力は使わず、Start 自体の診断だけを保持する。
+		return Result{ErrorCode: code}, fmt.Errorf("start command: %w", err)
 	}
 
 	err := cmd.Wait()
@@ -98,26 +113,34 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, output *cappedLog) Result {
 			result.ExitCode = &code
 		}
 	}
-	result.ErrorCode = completionCode(ctx.Err(), err, output.err)
-	return result
+	var cause error
+	result.ErrorCode, cause = commandCompletion(ctx.Err(), err, output.err)
+	return result, cause
 }
 
-func completionCode(ctxErr, waitErr, logErr error) string {
+func commandCompletion(ctxErr, waitErr, writeErr error) (string, error) {
+	var exitErr *exec.ExitError
+	var waitCause error
+	var code string
 	switch {
-	case logErr != nil:
-		return "log_io"
-	case ctxErr != nil:
-		return contextCode(ctxErr)
 	case waitErr == nil:
-		return ""
+	case errors.As(waitErr, &exitErr):
+		code = "nonzero_exit"
+	case ctxErr != nil && errors.Is(waitErr, ctxErr):
+	case writeErr != nil && errors.Is(waitErr, writeErr):
+		// Wait が返したコピーエラーが書込エラーと同じなら、一度だけ記録する。
 	default:
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			return "nonzero_exit"
-		}
 		// WaitDelay超過を含むパイプ回収障害も、完全な出力を確認できない失敗とする。
-		return "log_io"
+		code = "log_io"
+		waitCause = fmt.Errorf("wait for command: %w", waitErr)
 	}
+	if writeErr != nil {
+		return "log_io", errors.Join(fmt.Errorf("write job log: %w", writeErr), waitCause)
+	}
+	if ctxErr != nil {
+		return contextCode(ctxErr), waitCause
+	}
+	return code, waitCause
 }
 
 func contextCode(err error) string {
