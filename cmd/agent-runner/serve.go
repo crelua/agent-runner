@@ -46,6 +46,12 @@ type service struct {
 	stopWorker context.CancelFunc
 	workerDone chan error
 	serveDone  chan error
+
+	// 以下のフックはテストで停止時の終了処理失敗を模擬するために用いる。nil なら実処理を使う。
+	shutdownHTTPHook    func(context.Context) error
+	closeHTTPHook       func() error
+	closeQueueHook      func() error
+	releaseListenerHook func() error
 }
 
 // start は各構成要素を依存順に用意する。失敗時は取得済みの資源を解放し、false を返す。
@@ -67,7 +73,7 @@ func start(ctx context.Context, logger *slog.Logger) (*service, bool) {
 	// DB を開かず running を回収しない（J-05）。
 	ln, err := listen(ctx, cfg.ListenAddr)
 	if err != nil {
-		logger.Error("startup failed", "event", "startup_failed", "reason", "listen_failed")
+		logger.Error("startup failed", "event", "startup_failed", "reason", "listen_failed", "cause", err.Error())
 		return nil, false
 	}
 	q, ok := openQueue(ctx, logger, cfg.DataDir)
@@ -78,7 +84,9 @@ func start(ctx context.Context, logger *slog.Logger) (*service, bool) {
 
 	svc, err := assemble(logger, cfg, defs, ln, q)
 	if err != nil {
-		logger.Error("startup failed", "event", "startup_failed", "reason", "assemble_failed")
+		// assemble は設定・定義・DB 検証通過後の値のみを受け取るため通常は失敗しないが、
+		// 未検証のエラー文を避けて固定の説明を cause に記録する（D05）。
+		logger.Error("startup failed", "event", "startup_failed", "reason", "assemble_failed", "cause", "failed to assemble service components")
 		closeQueue(logger, q)
 		releaseListener(logger, ln)
 		return nil, false
@@ -101,12 +109,12 @@ func listen(ctx context.Context, addr string) (*retainedListener, error) {
 func openQueue(ctx context.Context, logger *slog.Logger, dataDir string) (*queue.Queue, bool) {
 	q, err := queue.Open(ctx, dataDir)
 	if err != nil {
-		logger.Error("startup failed", "event", "startup_failed", "reason", "queue_open_failed")
+		logger.Error("startup failed", "event", "startup_failed", "reason", "queue_open_failed", "cause", err.Error())
 		return nil, false
 	}
 	recovered, err := q.Recover(ctx)
 	if err != nil {
-		logger.Error("startup failed", "event", "startup_failed", "reason", "recover_failed")
+		logger.Error("startup failed", "event", "startup_failed", "reason", "recover_failed", "cause", err.Error())
 		closeQueue(logger, q)
 		return nil, false
 	}
@@ -170,7 +178,7 @@ func (s *service) wait(ctx context.Context) int {
 	select {
 	case <-ctx.Done():
 		s.logger.Info("shutdown requested", "event", "shutdown_requested")
-		return s.shutdown(nil, false)
+		return s.shutdown(nil, false, false)
 	case err := <-s.workerDone:
 		// 障害停止したワーカーは新規 claim を止めている。受付も直ちに止め、残りを再起動時の回収に委ねる。
 		s.api.Stop()
@@ -178,28 +186,26 @@ func (s *service) wait(ctx context.Context) int {
 			err = errors.New("worker: 想定外の終了")
 		}
 		s.logger.Error("worker stopped unexpectedly", "event", "serve_fault", "reason", "worker_fault")
-		return s.shutdown(err, true)
+		return s.shutdown(err, true, false)
 	case err := <-s.serveDone:
 		s.api.Stop()
-		s.logger.Error("http server stopped unexpectedly", "event", "serve_fault", "reason", "http_serve_failed")
 		if err == nil {
 			err = errors.New("http: 想定外の終了")
 		}
-		// drainHTTP が受付ループの終了を同じチャネルで確認するため、受け取った結果を戻す。
-		s.serveDone <- err
-		return s.shutdown(err, false)
+		s.logger.Error("http server stopped unexpectedly", "event", "serve_fault", "reason", "http_serve_failed", "cause", err.Error())
+		return s.shutdown(err, false, true)
 	}
 }
 
 // shutdown は受付と claim を閉じ、HTTP の drain とワーカーの終了（直接子の回収・DB 最終化）を
 // 待ってから DB と待受を解放する。待受は DB の解放まで占有し続け、停止中の別インスタンスによる
-// 回収を防ぐ。fault が非 nil なら非 0 を返す。workerExited はワーカーが既に終了済みかを表す。
-func (s *service) shutdown(fault error, workerExited bool) int {
+// 回収を防ぐ。fault が非 nil なら非 0 を返す。workerExited・serveExited はそれぞれの終了済みと記録済みを表す。
+func (s *service) shutdown(fault error, workerExited, serveExited bool) int {
 	s.api.Stop()
 	s.stopWorker()
 
 	failed := fault != nil
-	if !s.drainHTTP() {
+	if !s.drainHTTP(serveExited) {
 		failed = true
 	}
 	if !workerExited {
@@ -211,10 +217,10 @@ func (s *service) shutdown(fault error, workerExited bool) int {
 	// 強制切断後も実行中のハンドラが DB を使い得るため、全ハンドラの終了を待ってから閉じる。
 	s.inflight.wait()
 
-	if !closeQueue(s.logger, s.queue) {
+	if !s.closeQueue() {
 		failed = true
 	}
-	if !releaseListener(s.logger, s.listener) {
+	if !s.releaseListener() {
 		failed = true
 	}
 
@@ -227,35 +233,63 @@ func (s *service) shutdown(fault error, workerExited bool) int {
 }
 
 // drainHTTP は処理中の要求を期限付きで待つ。期限を過ぎたら残りの接続を切断する。
-// 受付ループの終了も待ち、以後 DB を使うハンドラが新たに始まらないことを保証する。
-func (s *service) drainHTTP() bool {
+// serveExited が false の場合は受付ループの終了も待ち、異常終了があれば 1 回だけ記録する。
+func (s *service) drainHTTP(serveExited bool) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
 	defer cancel()
 
 	ok := true
-	if err := s.server.Shutdown(ctx); err != nil {
+	shutdownFn := s.server.Shutdown
+	if s.shutdownHTTPHook != nil {
+		shutdownFn = s.shutdownHTTPHook
+	}
+	if err := shutdownFn(ctx); err != nil {
 		s.logger.Warn("http drain timed out", "event", "http_drain_timeout")
-		if err := s.server.Close(); err != nil {
+		closeFn := s.server.Close
+		if s.closeHTTPHook != nil {
+			closeFn = s.closeHTTPHook
+		}
+		if err := closeFn(); err != nil {
+			s.logger.Error("http close failed", "event", "http_close_failed", "cause", err.Error())
 			ok = false
 		}
 	}
-	if err := <-s.serveDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
-		ok = false
+	if !serveExited {
+		if err := <-s.serveDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.logger.Error("http server stopped unexpectedly", "event", "serve_fault", "reason", "http_serve_failed", "cause", err.Error())
+			ok = false
+		}
 	}
 	return ok
 }
 
-func closeQueue(logger *slog.Logger, q *queue.Queue) bool {
-	if err := q.Close(); err != nil {
-		logger.Error("queue close failed", "event", "queue_close_failed")
-		return false
+func (s *service) closeQueue() bool {
+	fn := s.queue.Close
+	if s.closeQueueHook != nil {
+		fn = s.closeQueueHook
 	}
-	return true
+	return logCloseFailure(s.logger, "queue close failed", "queue_close_failed", fn)
+}
+
+func (s *service) releaseListener() bool {
+	fn := s.listener.release
+	if s.releaseListenerHook != nil {
+		fn = s.releaseListenerHook
+	}
+	return logCloseFailure(s.logger, "listener release failed", "listener_release_failed", fn)
+}
+
+func closeQueue(logger *slog.Logger, q *queue.Queue) bool {
+	return logCloseFailure(logger, "queue close failed", "queue_close_failed", q.Close)
 }
 
 func releaseListener(logger *slog.Logger, ln *retainedListener) bool {
-	if err := ln.release(); err != nil {
-		logger.Error("listener release failed", "event", "listener_release_failed")
+	return logCloseFailure(logger, "listener release failed", "listener_release_failed", ln.release)
+}
+
+func logCloseFailure(logger *slog.Logger, msg, event string, fn func() error) bool {
+	if err := fn(); err != nil {
+		logger.Error(msg, "event", event, "cause", err.Error())
 		return false
 	}
 	return true

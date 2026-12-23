@@ -65,7 +65,7 @@ func wrap(sentinel, raw error) error {
 
 func errUnavailable() error { return httpapi.ErrUnavailable }
 
-// assertNoRawError は生のエラー文字列・内部パスが応答とログに含まれないことを確認する。
+// assertNoRawError は生のエラー文字列・内部パスが応答等に含まれないことを確認する。
 func assertNoRawError(t *testing.T, outputs ...string) {
 	t.Helper()
 

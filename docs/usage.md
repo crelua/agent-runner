@@ -352,7 +352,7 @@ python3 -I AR_TRUSTED/development-workflow/scripts/validate-plan.py AR_SLOT/assi
 | `AGENT_RUNNER_CONFIG` | 必須（`serve`） | ジョブ定義ファイルの絶対パス |
 | `AGENT_RUNNER_TOKEN` | 必須 | 認証トークン（空は不可） |
 
-`submit` が使うのは `AGENT_RUNNER_ADDR`・`AGENT_RUNNER_PORT`・`AGENT_RUNNER_TOKEN` だけである。設定に誤りがあると `serve` は `startup_failed`（`reason: invalid_config`、`item` に変数名）を出して終了する。値は出力しない。
+`submit` が使うのは `AGENT_RUNNER_ADDR`・`AGENT_RUNNER_PORT`・`AGENT_RUNNER_TOKEN` だけである。設定に誤りがあると `serve` は `startup_failed`（`reason: invalid_config`、`item` に変数名）を出して終了する。値は出力しない。そのほかの起動失敗の調べ方は [§11.5](#115-ログから原因を調べる) を参照する。
 
 ジョブの子プロセスに渡る環境は各定義の `envAllow` だけである。`AGENT_RUNNER_` で始まる変数は子に渡らない。CLI 用の `HOME`・`PATH`・`CODEX_HOME`・`ANTHROPIC_API_KEY`・`COPILOT_*` は `serve` の環境に設定しておく（[§4.4](#44-claude-code-の導入前提)・[§4.5](#45-codex-cli-の導入前提)・[§4.9](#49-github-copilot-cli-の導入前提)）。
 
@@ -465,7 +465,7 @@ ar_curl http://127.0.0.1:8080/jobs/1
 ```
 
 - `state` は `queued` → `running` → `succeeded` / `failed` / `canceled`。
-- `errorCode` は失敗の分類（`nonzero_exit`、`timeout`、`start_failed`、`log_io`、`definition_changed`、`invalid_workdir`、`shutdown`、`interrupted` など）。
+- `errorCode` は失敗の分類（`nonzero_exit`、`timeout`、`start_failed`、`log_io`、`definition_changed`、`invalid_workdir`、`shutdown`、`interrupted` など）。`start_failed` と `log_io` の原因は、応答ではなく `serve` のログに出る（[§11.5](#115-ログから原因を調べる)）。
 - `logRef` は `AGENT_RUNNER_DATA_DIR` からの相対パスで、子の標準出力と標準エラーを合わせて先頭 1 MiB まで保存する。超えた分は捨てられ、`truncated` が `true` になる。終了報告は出力の末尾に出るため、`truncated: true` のときは報告が欠けている（[§8.4](#84-終了報告の受領)）。
 
 ### 6.5 取消 `POST /jobs/{id}/cancel`
@@ -763,7 +763,7 @@ iptables -A OUTPUT -o lo -p tcp -d 127.0.0.1 --dport 8080 -j REJECT
 
 ### 10.3 ログの委任（引き継ぎ 3）
 
-`serve` のログは標準エラーへの JSON 行（`log/slog`）だけで、ファイルへの保存・ローテーション・レート制限は親に任せる。認証失敗などの拒否ログもアプリでは間引かない。
+`serve` のログは標準エラーへの JSON 行（`log/slog`）だけで、ファイルへの保存・ローテーション・レート制限は親に任せる。認証失敗などの拒否ログもアプリでは間引かない。ログの読み方は [§11.5](#115-ログから原因を調べる) にまとめてある。
 
 - **macOS（launchd ＋ newsyslog）**: launchd は `StandardErrorPath` のファイルを起動時に開き、プロセスはそのファイル記述子に書き続ける。`serve` は `SIGHUP` やログの再オープンに対応していない（`SIGHUP` を受けると終了する）。newsyslog ではシグナルを送らない `N` フラグを使う。リネーム方式のローテーション後も、次に起動するまでは古いファイルに書き込まれる点に注意する。容量を確実に区切るには、投入枠が閉じているときに `bootout` → `newsyslog -F`（強制ローテーション）→ `bootstrap` の順で行う。`/etc/newsyslog.d/agent-runner.conf` の例（10 MiB で 7 世代、所有者と権限は導入先に合わせる）:
 
@@ -827,6 +827,39 @@ grep 'Max open files' /proc/"$(pgrep -f 'agent-runner serve')"/limits
 ### 11.4 テンプレートを変更したとき（本リポジトリの保守）
 
 `examples/workflows/`・`examples/jobs/`・`examples/launchd/` の YAML・JSON・シェルだけを変更する PR では、`go.yml` の `paths` に該当せず、Go の CI が自動では動かない。対象の ref で `go.yml` を `workflow_dispatch` で起動し、配布物の恒久テストを確認する。
+
+### 11.5 ログから原因を調べる
+
+`serve` のログは、標準エラーに出る 1 行 1 件の JSON である。内部エラーの行では、`event`（何が起きたか）、`operation` または `reason`（どの操作・段階か）、`cause`（原因）を見る。対象のジョブが分かっている行には `job_id` があり、投入の応答の `id` と同じ値である。
+
+たとえばジョブ 12 の行は、次のように取り出せる（launchd の場合）。
+
+```bash
+grep '"job_id":"12"' "$AR_HOME/logs/stderr.log"
+```
+
+```json
+{"time":"…","level":"ERROR","msg":"job runner failed","event":"job_runner_failed","job_id":"12","error_code":"start_failed","cause":"start command: fork/exec /opt/example/bin/cli: no such file or directory"}
+```
+
+| 場面 | `event` | 見る項目 |
+|---|---|---|
+| 起動できない | `startup_failed` | `reason` が `listen_failed`（待ち受け）・`queue_open_failed`（データの保存先と DB）・`recover_failed`（前回のジョブの回収）・`assemble_failed`（組み立て）なら `cause`。`invalid_config` は `item`（変数名）、`invalid_job_definitions` は `detail` を見る |
+| ジョブを起動できない、ジョブログを保存できない | `job_runner_failed` | `job_id`、`error_code`（`start_failed`・`log_io`）、`cause`。停止や取消が優先されて、ジョブの最終結果が別の分類になった場合も残る |
+| 投入・照会・取消が `500`、または DB の競合・コミットの未確認で `503` | `http_dependency_failed` | `operation`（`enqueue`・`match_submission`・`get`・`cancel`・`validate_submit`）、`cause`。照会と取消では、ID が正しい形なら `job_id` |
+| 定義の実行ファイルか基底ディレクトリが使えず `500` | `job_definition_unavailable` | `type`、`operation`（`validate_submit`）、`cause` |
+| ワーカーが障害で止まった | `worker_fault` | `cause`。ジョブの取得後なら `job_id`。続けて `serve_fault`（`reason: worker_fault`）が出て `serve` も止まる。原因は `worker_fault` の行にだけ出る |
+| DB の競合で、次のジョブの取得を見送っている | `claim_deferred` | `operation`（`claim`）、`cause`。再試行は自動で続き、解消すると `claim_resumed` が出る。間の繰り返しは記録しない |
+| 取消の結果が不明で、状態の確認にも失敗した | `cancel_recheck_failed` | `operation`（`cancel_recheck`）、`job_id`、`cause` |
+| HTTP の受付が異常終了した | `serve_fault`（`reason: http_serve_failed`） | `cause` |
+| 停止時の後始末に失敗した | `http_close_failed`・`queue_close_failed`・`listener_release_failed` | `cause` |
+
+- 失敗が重なると、`cause` に複数の原因が改行（JSON では `\n`）でつながって入る。
+- `cause` は `serve` のログだけに出る。HTTP の応答、ジョブの `errorCode`、DB には入らない。
+- 上の表にない失敗では `cause` は出ない。`nonzero_exit` と `timeout` はジョブログ（`logRef`）を見る。`definition_changed` と `invalid_workdir` は、定義と作業ディレクトリが投入時のままかを確かめる。`4xx` は応答の `code` で判断する。
+- `logRef` の `logs/<id>.log` は、`AGENT_RUNNER_DATA_DIR` を起点とする相対パスである。起点は `serve` のログには出ないため、起動時の環境変数（launchd なら plist）で確かめる。
+
+**外に出すとき**: `serve` のログには、トークン・`params`・標準入力・環境変数の値・冪等キーを出さない。一方、`cause` には絶対パスが含まれることがあり、利用者名やフォルダ構成が分かる。Issue・PR などに書くときは、ログをそのまま貼らず、必要な項目だけを抜き出して秘密や個人情報がないことを確かめる。パスは利用者名の部分だけを `<user>` に置き換え、起点が分かるように残す（例: `/Users/<user>/agent-runner/data`）。ジョブログには CLI の出力がそのまま残り、秘密が混ざっている可能性があるため、投稿しない（[§8.4](#84-終了報告の受領)）。
 
 ## 12. 導入先で確認する事項（未検証事項）
 

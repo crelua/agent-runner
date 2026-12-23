@@ -50,6 +50,11 @@ func (w *Worker) attempt(ctx context.Context, exec *execution, job queue.Job) (q
 
 	w.logger.Info("job started", "event", "job_started", "job_id", job.ID)
 	result := w.execute(exec.ctx, inv, job.ID, w.dataDir)
+	// 確定の失敗や停止・取消の裁定で runner の診断が失われないよう、先に記録する。
+	if result.Cause != "" {
+		w.logger.Error("job runner failed", "event", "job_runner_failed", "job_id", job.ID,
+			"error_code", result.ErrorCode, "cause", result.Cause)
+	}
 	return outcomeOf(result, context.Cause(exec.ctx)), nil
 }
 
