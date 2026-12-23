@@ -26,6 +26,7 @@ type Stage struct {
 	ArgsBefore     []string
 	ArgsAfter      []string
 	EnvAllow       []string
+	EnvRedact      []string
 	TimeoutSeconds int
 	StdinTemplate  string
 }
