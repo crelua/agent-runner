@@ -86,6 +86,9 @@ func buildDefinition(jobType string, raw rawJob) (*Definition, error) {
 	if err := validateEnvAllow(raw.envAllow); err != nil {
 		return nil, fieldError(jobType, fieldEnvAllow, err.Error())
 	}
+	if err := validateEnvRedact(raw.envRedact, raw.envAllow); err != nil {
+		return nil, fieldError(jobType, fieldEnvRedact, err.Error())
+	}
 	if raw.timeoutSeconds < 1 || raw.timeoutSeconds > maxTimeoutSeconds {
 		return nil, fieldError(jobType, fieldTimeoutSeconds, "1 から 86400 の範囲外")
 	}
@@ -100,6 +103,7 @@ func buildDefinition(jobType string, raw rawJob) (*Definition, error) {
 		stdin:                stdin,
 		parameters:           params,
 		envAllow:             slices.Clone(raw.envAllow),
+		envRedact:            append([]string(nil), raw.envRedact...),
 		timeout:              time.Duration(raw.timeoutSeconds) * time.Second,
 		digest:               computeDigest(executable, baseDir, raw),
 	}, nil
@@ -252,6 +256,28 @@ func validateEnvAllow(names []string) error {
 	return nil
 }
 
+// validateEnvRedact は検証済みの envAllow との完全一致と、名前の重複がないことを確認する。
+func validateEnvRedact(names, allowed []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(allowed))
+	for _, name := range allowed {
+		seen[name] = false
+	}
+	for _, name := range names {
+		used, ok := seen[name]
+		if !ok {
+			return errors.New("envAllow にない環境変数名を含む")
+		}
+		if used {
+			return errors.New("環境変数名が重複している")
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
 // isForbiddenEnv は ASCII 識別子として検証済みの名前を大文字化して禁止名と照合する。
 func isForbiddenEnv(name string) bool {
 	upper := strings.ToUpper(name)
@@ -275,6 +301,8 @@ type digestInput struct {
 	Parameters         map[string][]string `json:"parameters"`
 	EnvAllow           []string            `json:"envAllow"`
 	TimeoutSeconds     int                 `json:"timeoutSeconds"`
+	// EnvRedact の省略と空配列では、既存のダイジェスト入力を維持する。
+	EnvRedact []string `json:"envRedact,omitempty"`
 }
 
 func computeDigest(resolvedExecutable, baseDir string, raw rawJob) string {
@@ -287,6 +315,7 @@ func computeDigest(resolvedExecutable, baseDir string, raw rawJob) string {
 		Parameters:         raw.parameters,
 		EnvAllow:           raw.envAllow,
 		TimeoutSeconds:     raw.timeoutSeconds,
+		EnvRedact:          raw.envRedact,
 	})
 	if err != nil {
 		// 文字列・整数・それらの配列と map だけで構成されるため、失敗は起こりえない。
