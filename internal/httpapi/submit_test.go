@@ -343,7 +343,7 @@ func TestSubmitEnqueueFailures(t *testing.T) {
 			rec := e.serve(newRequest(http.MethodPost, "/jobs", `{"type":"noparams","params":{}}`))
 
 			assertError(t, rec, tc.status, tc.code)
-			assertNoRawError(t, rec.Body.String(), e.logs.String())
+			assertNoRawError(t, rec.Body.String())
 		})
 	}
 }

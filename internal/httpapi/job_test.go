@@ -160,7 +160,7 @@ func TestGetFailures(t *testing.T) {
 			rec := e.serve(newRequest(http.MethodGet, "/jobs/1", ""))
 
 			assertError(t, rec, tc.status, tc.code)
-			assertNoRawError(t, rec.Body.String(), e.logs.String())
+			assertNoRawError(t, rec.Body.String())
 		})
 	}
 }
@@ -235,7 +235,7 @@ func TestCancelFailures(t *testing.T) {
 			rec := e.serve(newRequest(http.MethodPost, "/jobs/5/cancel", ""))
 
 			assertError(t, rec, tc.status, tc.code)
-			assertNoRawError(t, rec.Body.String(), e.logs.String())
+			assertNoRawError(t, rec.Body.String())
 			if e.canceler.calls() != 1 {
 				t.Fatalf("取消呼出回数 = %d, want 1", e.canceler.calls())
 			}

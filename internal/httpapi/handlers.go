@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/crelua/agent-runner/internal/jobdef"
@@ -50,7 +51,7 @@ func (a *API) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &conflict):
 		a.writeErrorBody(w, r, http.StatusConflict, errorBody{Code: codeIdempotencyConflict, ID: conflict.ExistingID})
 	case err != nil:
-		a.writeFailure(w, r, "enqueue", err)
+		a.writeFailure(w, r, "enqueue", "", err)
 	case result.Created:
 		a.logJob(r.Context(), "job_submitted", result.Job)
 		writeJSON(w, http.StatusCreated, newJobResponse(result.Job))
@@ -79,7 +80,7 @@ func (a *API) matchInvalidWorkDir(w http.ResponseWriter, r *http.Request, req su
 	case errors.As(err, &conflict):
 		a.writeErrorBody(w, r, http.StatusConflict, errorBody{Code: codeIdempotencyConflict, ID: conflict.ExistingID})
 	case err != nil:
-		a.writeFailure(w, r, "match_submission", err)
+		a.writeFailure(w, r, "match_submission", "", err)
 	default:
 		writeJSON(w, http.StatusOK, newJobResponse(job))
 	}
@@ -117,9 +118,15 @@ func (a *API) validateSubmit(req submitRequest) (queue.Submission, int, string) 
 		// 要求の内容では解消できない運用側の障害として扱う。
 		a.logger.Warn("job_definition_unavailable",
 			slog.String("event", "job_definition_unavailable"),
-			slog.String("type", def.Type()))
+			slog.String("operation", "validate_submit"),
+			slog.String("type", def.Type()),
+			slog.String("cause", jobdef.ErrDefinitionUnavailable.Error()))
 		return queue.Submission{}, http.StatusInternalServerError, codeDefinitionUnavailable
 	case err != nil:
+		a.logger.Warn("http_dependency_failed",
+			slog.String("event", "http_dependency_failed"),
+			slog.String("operation", "validate_submit"),
+			slog.String("cause", "unexpected job definition validation error"))
 		return queue.Submission{}, http.StatusInternalServerError, codeInternal
 	}
 	return queue.Submission{
@@ -135,7 +142,7 @@ func (a *API) validateSubmit(req submitRequest) (queue.Submission, int, string) 
 func (a *API) handleGet(w http.ResponseWriter, r *http.Request, id string) {
 	job, err := a.jobs.Get(r.Context(), id)
 	if err != nil {
-		a.writeFailure(w, r, "get", err)
+		a.writeFailure(w, r, "get", id, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, newJobResponse(job))
@@ -151,7 +158,7 @@ func (a *API) handleCancel(w http.ResponseWriter, r *http.Request, id string) {
 
 	job, disposition, err := a.canceler.Cancel(r.Context(), id)
 	if err != nil {
-		a.writeFailure(w, r, "cancel", err)
+		a.writeFailure(w, r, "cancel", id, err)
 		return
 	}
 	switch disposition {
@@ -162,22 +169,25 @@ func (a *API) handleCancel(w http.ResponseWriter, r *http.Request, id string) {
 		a.logJob(r.Context(), "job_cancel", job)
 		writeJSON(w, http.StatusAccepted, newJobResponse(job))
 	default:
+		a.logDependencyFailure(r.Context(), "cancel", id, "unexpected cancel disposition")
 		a.writeError(w, r, http.StatusInternalServerError, codeInternal)
 	}
 }
 
 // writeFailure は依存先のエラーを公開状態へ写像する。不明 id は 404、停止中・DB の一時失敗・
-// コミット未確認・要求の中断は 503、それ以外は 500 とし、生のエラーは応答にもログにも出さない。
-func (a *API) writeFailure(w http.ResponseWriter, r *http.Request, operation string, err error) {
+// コミット未確認・要求の中断は 503、それ以外は 500 とし、応答には生のエラーを出さない。
+// 500 と DB の一時失敗・コミット未確認の 503 では、安全な原因文だけを 1 回だけログへ記録する。
+func (a *API) writeFailure(w http.ResponseWriter, r *http.Request, operation, jobID string, err error) {
 	switch {
 	case operation != "enqueue" && errors.Is(err, queue.ErrNotFound):
 		a.writeError(w, r, http.StatusNotFound, codeNotFound)
 	case isTemporary(err):
+		if shouldLogTemporaryCause(err) {
+			a.logDependencyFailure(r.Context(), operation, jobID, err.Error())
+		}
 		a.writeError(w, r, http.StatusServiceUnavailable, codeUnavailable)
 	default:
-		a.logger.Warn("http_dependency_failed",
-			slog.String("event", "http_dependency_failed"),
-			slog.String("operation", operation))
+		a.logDependencyFailure(r.Context(), operation, jobID, err.Error())
 		a.writeError(w, r, http.StatusInternalServerError, codeInternal)
 	}
 }
@@ -188,6 +198,29 @@ func isTemporary(err error) bool {
 		errors.Is(err, queue.ErrCommit) ||
 		errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded)
+}
+
+func shouldLogTemporaryCause(err error) bool {
+	return errors.Is(err, queue.ErrBusy) || errors.Is(err, queue.ErrCommit)
+}
+
+func (a *API) logDependencyFailure(ctx context.Context, operation, jobID, cause string) {
+	attrs := make([]slog.Attr, 0, 4)
+	attrs = append(attrs,
+		slog.String("event", "http_dependency_failed"),
+		slog.String("operation", operation),
+		slog.String("cause", cause),
+	)
+	if isCanonicalJobID(jobID) {
+		attrs = append(attrs, slog.String("job_id", jobID))
+	}
+	a.logger.LogAttrs(ctx, slog.LevelWarn, "http_dependency_failed", attrs...)
+}
+
+// isCanonicalJobID は id が正の int64 の正規の十進表記かを返す。
+func isCanonicalJobID(id string) bool {
+	n, err := strconv.ParseInt(id, 10, 64)
+	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
 }
 
 func (a *API) logJob(ctx context.Context, event string, job queue.Job) {

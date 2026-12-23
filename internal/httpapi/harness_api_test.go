@@ -121,7 +121,9 @@ func (f *fakeJobs) Enqueue(_ context.Context, input queue.Submission) (queue.Enq
 	f.submissions = append(f.submissions, input)
 	f.mu.Unlock()
 	if f.enqueue == nil {
-		return queue.EnqueueResult{Job: queuedJob("1", input.Type), Created: true}, nil
+		job := queuedJob("1", input.Type)
+		job.Submission = input
+		return queue.EnqueueResult{Job: job, Created: true}, nil
 	}
 	return f.enqueue(input)
 }
