@@ -45,7 +45,9 @@ func (s *Stage) UnmarshalJSON(data []byte) error {
 		"executable": &s.Executable, "baseDir": &s.BaseDir,
 		"argsBefore": &fixedStrings{&s.ArgsBefore}, "argsAfter": &fixedStrings{&s.ArgsAfter},
 		"envAllow": &fixedStrings{&s.EnvAllow}, "timeoutSeconds": &s.TimeoutSeconds, "stdinTemplate": &s.StdinTemplate,
-	}, nil)
+	}, map[string]any{
+		"envRedact": &fixedStrings{&s.EnvRedact},
+	})
 }
 
 // UnmarshalJSON はCLI の参照と固定 argv 片を厳格に読み込む。

@@ -27,6 +27,8 @@ type Invocation struct {
 	WorkDir string
 	// EnvAllow は子プロセスへ引き継ぎを許可する検証済み環境変数名。
 	EnvAllow []string
+	// EnvRedact は出力で伏せる対象の検証済み環境変数名を定義順で保持する。
+	EnvRedact []string
 	// Timeout は実行の制限時間。
 	Timeout time.Duration
 	// Digest は展開に使った定義のダイジェスト。
@@ -62,6 +64,7 @@ func (d *Definition) Prepare(params map[string]string, workDir string) (Invocati
 		Dir:        dir,
 		WorkDir:    rel,
 		EnvAllow:   slices.Clone(d.envAllow),
+		EnvRedact:  slices.Clone(d.envRedact),
 		Timeout:    d.timeout,
 		Digest:     d.digest,
 	}

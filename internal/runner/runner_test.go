@@ -356,7 +356,7 @@ func TestRunCommandPipeFailure(t *testing.T) {
 	cmd.Stdin = iotest.ErrReader(io.ErrUnexpectedEOF)
 	output := &cappedLog{dst: io.Discard, cancel: cancel}
 
-	result, cause := runCommand(ctx, cmd, output)
+	result, cause := runCommand(ctx, cmd, output, nil)
 
 	if !result.Started || result.ErrorCode != "log_io" || result.ExitCode == nil || *result.ExitCode != 0 || output.err != nil {
 		t.Fatalf("result = %+v, log write error = %v", result, output.err)
@@ -430,7 +430,7 @@ func TestRunCommandReapsDirectChild(t *testing.T) {
 			})
 			output := &cappedLog{dst: actionWriter{kind: kind, cancel: cancel}, cancel: cancel}
 
-			result, _ := runCommand(ctx, cmd, output)
+			result, _ := runCommand(ctx, cmd, output, nil)
 
 			want := kind
 			if kind == "success" {

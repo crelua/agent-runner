@@ -21,6 +21,7 @@ type job struct {
 	Args           []string            `json:"args"`
 	Parameters     map[string][]string `json:"parameters"`
 	EnvAllow       []string            `json:"envAllow"`
+	EnvRedact      []string            `json:"envRedact,omitempty"`
 	TimeoutSeconds int                 `json:"timeoutSeconds"`
 	StdinTemplate  string              `json:"stdinTemplate"`
 }
@@ -72,6 +73,7 @@ func renderJob(stage Stage, profile Profile, jobType string) (job, error) {
 		Args:           slices.Concat(stage.ArgsBefore, profile.Args, stage.ArgsAfter),
 		Parameters:     map[string][]string{"issue_number": nil},
 		EnvAllow:       stage.EnvAllow,
+		EnvRedact:      stage.EnvRedact,
 		TimeoutSeconds: stage.TimeoutSeconds,
 		StdinTemplate:  strings.ReplaceAll(stage.StdinTemplate, jobTypeMarker, jobType),
 	}, nil

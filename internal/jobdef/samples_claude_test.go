@@ -144,6 +144,9 @@ func TestClaudeSamplesPrepareFixedInvocation(t *testing.T) {
 			if want := []string{"HOME", "PATH", "ANTHROPIC_API_KEY"}; !slices.Equal(inv.EnvAllow, want) {
 				t.Errorf("envAllow = %v; want %v", inv.EnvAllow, want)
 			}
+			if want := []string{"ANTHROPIC_API_KEY"}; !slices.Equal(inv.EnvRedact, want) {
+				t.Errorf("envRedact = %v; want %v", inv.EnvRedact, want)
+			}
 			if !inv.HasStdin {
 				t.Error("固定指示が標準入力で渡されない")
 			}
