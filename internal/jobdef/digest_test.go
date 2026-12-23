@@ -3,6 +3,8 @@ package jobdef_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -16,6 +18,67 @@ func TestDigestIsSHA256Hex(t *testing.T) {
 	}
 	if _, err := hex.DecodeString(got); err != nil {
 		t.Error("ダイジェストが16進文字列でない")
+	}
+}
+
+func TestDigestEnvRedactPreservesLegacyDigest(t *testing.T) {
+	f := newFixture(t)
+	executable, err := json.Marshal(f.executable)
+	if err != nil {
+		t.Fatal("実行ファイルのパスを JSON に変換できない")
+	}
+	baseDir, err := json.Marshal(f.baseDir)
+	if err != nil {
+		t.Fatal("基底ディレクトリのパスを JSON に変換できない")
+	}
+	// 変更前の正規化 JSON の項目順と表現を固定する。
+	legacy := fmt.Sprintf(`{"executable":%s,"resolvedExecutable":%s,"baseDir":%s,`+
+		`"args":["run","{{mode}}"],"stdinTemplate":"依頼: {{prompt}}\n",`+
+		`"parameters":{"mode":["plan","review"],"prompt":null},"envAllow":["PATH","HOME"],"timeoutSeconds":60}`,
+		executable, executable, baseDir)
+	sum := sha256.Sum256([]byte(legacy))
+	want := hex.EncodeToString(sum[:])
+	tests := []struct {
+		name string
+		edit func(map[string]any)
+	}{
+		{"omitted", nil},
+		{"empty", func(j map[string]any) { j["envRedact"] = []string{} }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := singleJob(t, f, tt.edit).Digest()
+
+			if got != want {
+				t.Errorf("従来のダイジェストと一致しない: got %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestDigestChangesWithEnvRedact(t *testing.T) {
+	f := newFixture(t)
+	tests := []struct {
+		name   string
+		before []string
+		after  []string
+	}{
+		{"add", []string{}, []string{"PATH"}},
+		{"remove", []string{"PATH", "HOME"}, []string{"PATH"}},
+		{"replace", []string{"PATH"}, []string{"HOME"}},
+		{"reorder", []string{"PATH", "HOME"}, []string{"HOME", "PATH"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := singleJob(t, f, func(j map[string]any) { j["envRedact"] = tt.before }).Digest()
+			after := singleJob(t, f, func(j map[string]any) { j["envRedact"] = tt.after }).Digest()
+
+			if before == after {
+				t.Error("envRedact の変更でダイジェストが変化しない")
+			}
+		})
 	}
 }
 

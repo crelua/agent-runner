@@ -58,6 +58,7 @@ type Definition struct {
 	stdin      *template
 	parameters map[string]parameter
 	envAllow   []string
+	envRedact  []string
 	timeout    time.Duration
 	digest     string
 }

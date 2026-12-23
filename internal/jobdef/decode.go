@@ -19,6 +19,7 @@ const (
 	fieldStdinTemplate  = "stdinTemplate"
 	fieldParameters     = "parameters"
 	fieldEnvAllow       = "envAllow"
+	fieldEnvRedact      = "envRedact"
 	fieldTimeoutSeconds = "timeoutSeconds"
 )
 
@@ -37,6 +38,7 @@ type rawJob struct {
 	// parameters の値が nil の場合は自由文字列、非 nil の場合は許可値の列挙を表す。
 	parameters     map[string][]string
 	envAllow       []string
+	envRedact      []string
 	timeoutSeconds int
 }
 
@@ -89,7 +91,7 @@ func decodeJob(jobType string, data json.RawMessage) (rawJob, error) {
 		return rawJob{}, fieldError(jobType, "定義", "オブジェクトでない")
 	}
 	for name := range fields {
-		if name != fieldStdinTemplate && !slices.Contains(requiredFields, name) {
+		if name != fieldStdinTemplate && name != fieldEnvRedact && !slices.Contains(requiredFields, name) {
 			return rawJob{}, fieldError(jobType, "定義", "未知の項目がある")
 		}
 	}
@@ -121,6 +123,13 @@ func decodeJob(jobType string, data json.RawMessage) (rawJob, error) {
 		if err := decodeNonNull(m, raw.stdinTemplate); err != nil {
 			return rawJob{}, fieldError(jobType, fieldStdinTemplate, "型が不正")
 		}
+	}
+	if m, ok := fields[fieldEnvRedact]; ok {
+		names, err := decodeStrings(m)
+		if err != nil {
+			return rawJob{}, fieldError(jobType, fieldEnvRedact, "型が不正")
+		}
+		raw.envRedact = names
 	}
 	return raw, nil
 }
