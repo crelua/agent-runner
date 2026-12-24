@@ -12,14 +12,18 @@ Codex と Claude の実測は認証なしの起動時挙動まで、Copilot は 
 
 既定は計画レビュー・コードレビューで Claude、残りの工程で Codex です。各工程は `<工程>@codex`、`<工程>@claude`、`<工程>@copilot` を明示指定できます。旧ラベル `agent:<cli>-<工程>` の selector は Codex と Claude だけが保持し、Copilot にはありません。共有する投入枠は全定義・全入口を通じて高々1件です。
 
-`codex.json`、`claude.json`、`copilot.json` は agent 別の生成物です。リポジトリルートで編集元から再生成し、バイト一致を確認します。
+`codex.json`、`claude.json`、`copilot.json`、`codex-sub.json` は agent 別の生成物です。リポジトリルートで編集元から再生成し、バイト一致を確認します。
 
 ```sh
-for agent in codex claude copilot; do
+for agent in codex claude copilot codex-sub; do
   go run ./tools/profilegen/cmd/profilegen generate -config examples/jobs/profiles.json -agent "$agent" > "examples/jobs/$agent.json"
   go run ./tools/profilegen/cmd/profilegen check -config examples/jobs/profiles.json -agent "$agent" -file "examples/jobs/$agent.json"
 done
 ```
+
+## Codex の専用 ChatGPT ログインを使う定義
+
+`implementation@codex-sub` と `code-review@codex-sub` は、専用環境で手動起動する macOS の `serve` 用です。[管理設定例](codex-sub-settings/README.md)の導入前提と[結果 v1 の受領契約](result-v1/README.md)を確認してください。
 
 ## 出力の伏せ字（`envRedact`）
 
@@ -27,7 +31,7 @@ done
 
 - **Claude Code（7 定義）**: `envRedact` に `ANTHROPIC_API_KEY` を指定しています。
 - **GitHub Copilot CLI（7 定義）**: `envRedact` に `COPILOT_GITHUB_TOKEN` を指定しています（`--secret-env-vars=COPILOT_GITHUB_TOKEN` はそのまま維持しています）。
-- **Codex CLI（7 定義）**: `envAllow` で秘密情報を渡していないため、`envRedact` は指定していません。
+- **Codex CLI（既存 7 定義、専用 2 定義）**: `envAllow` で秘密情報を渡していないため、`envRedact` は指定していません。
 
 伏せ字は保険であり、形が変わった値や途中で切れた値はログに残り得るため、ジョブログを外部へ出さない運用は引き続き維持します。
 
