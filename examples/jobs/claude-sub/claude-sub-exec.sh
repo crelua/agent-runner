@@ -27,8 +27,12 @@ real_dir "$sub_home" && real_dir "$sub_home/.claude" || fail 'dedicated HOME is 
     fail 'authentication: saved login exists in dedicated HOME'
 real_dir "$slot/cli-tmp" || fail 'CLI temporary directory is not prepared'
 real_dir "$slot/output" || fail 'output directory is not prepared'
-entries=$(ls -A "$slot/output") || fail 'cannot inspect output directory'
-[ -z "$entries" ] || fail 'output directory is not empty'
+# トークンを継承する子プロセスを作らないよう、sh の組み込みと展開だけで調べる。
+# 読めない枠は展開に失敗しても空と区別できないため、先に実際に開いて確かめる。
+[ -x "$slot/output" ] && true < "$slot/output" || fail 'cannot inspect output directory'
+for entry in "$slot/output"/* "$slot/output"/.[!.]* "$slot/output"/..?*; do
+    [ ! -e "$entry" ] && [ ! -L "$entry" ] || fail 'output directory is not empty'
+done
 [ -f "$claude" ] && [ -x "$claude" ] || fail 'Claude Code executable is not available'
 
 # envAllow が主な遮断。設定の誤りで渡っても、OAuth より優先される認証と接続先を使わせない。

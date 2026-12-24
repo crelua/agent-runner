@@ -122,6 +122,25 @@ func TestWrapperDropsAlternativeCredentials(t *testing.T) {
 	f.requireFixedEnvironment(t, f.observation(t).Env)
 }
 
+// TestWrapperRunsNoCommandBeforeCLI は、トークンを継承する子プロセスを起動前の確認で作らないことを確認する。
+// 空の PATH では、sh の組み込みでないコマンドの呼出しが診断または失敗として現れる。
+func TestWrapperRunsNoCommandBeforeCLI(t *testing.T) {
+	for _, jobType := range claudeSubTypes {
+		t.Run(jobType, func(t *testing.T) {
+			f := newFixture(t)
+			setCredentials(t, oauthToken)
+			t.Setenv("PATH", t.TempDir())
+
+			result := f.execute(t, jobType)
+
+			if got := f.log(t); result.ErrorCode != "" || got != "stand-in diagnostic: [REDACTED]\n" {
+				t.Fatalf("実行結果 = %+v, ジョブログ = %q; want 外部コマンドなしで CLI まで到達", result, got)
+			}
+			f.requireFixedEnvironment(t, f.observation(t).Env)
+		})
+	}
+}
+
 func TestClaudeSubFailsWithoutToken(t *testing.T) {
 	for _, jobType := range claudeSubTypes {
 		for _, unset := range []bool{true, false} {
@@ -202,6 +221,18 @@ func TestWrapperRefusesUnpreparedPlacement(t *testing.T) {
 		{"dangling-link", "output directory is not empty", func(t *testing.T, f *fixture) {
 			mustDo(t, os.Symlink(filepath.Join(f.root, "elsewhere"), f.resultPath()))
 		}},
+		{"newline-name", "output directory is not empty", func(t *testing.T, f *fixture) {
+			writeFile(t, filepath.Join(f.slot, "output", "\n"), old, 0o600)
+		}},
+		{"dot-newline-name", "output directory is not empty", func(t *testing.T, f *fixture) {
+			writeFile(t, filepath.Join(f.slot, "output", ".\n"), old, 0o600)
+		}},
+		{"double-dot-prefix", "output directory is not empty", func(t *testing.T, f *fixture) {
+			writeFile(t, filepath.Join(f.slot, "output", "..."), old, 0o600)
+		}},
+		{"glob-character-name", "output directory is not empty", func(t *testing.T, f *fixture) {
+			writeFile(t, filepath.Join(f.slot, "output", "*"), old, 0o600)
+		}},
 		{"missing-output", "output directory is not prepared", func(t *testing.T, f *fixture) {
 			mustDo(t, os.Remove(filepath.Join(f.slot, "output")))
 		}},
@@ -235,6 +266,32 @@ func TestWrapperRefusesUnpreparedPlacement(t *testing.T) {
 			if tt.name == "existing-result" && readFile(t, f.resultPath()) != old {
 				t.Error("前回の結果が変更された")
 			}
+		})
+	}
+}
+
+// TestWrapperRefusesUninspectableOutput は、読めない枠を空と取り違えないことを、中身がある枠で確認する。
+func TestWrapperRefusesUninspectableOutput(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root では権限による読取拒否を再現できないため省略")
+	}
+	for name, mode := range map[string]os.FileMode{"no-read": 0o300, "no-search": 0o600} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			setCredentials(t, oauthToken)
+			output := filepath.Join(f.slot, "output")
+			writeFile(t, filepath.Join(output, "leftover"), "previous result", 0o600)
+			t.Cleanup(func() { _ = os.Chmod(output, 0o700) })
+			mustDo(t, os.Chmod(output, mode))
+
+			result := f.execute(t, "claude-sub-code-review")
+
+			requireFailure(t, result)
+			// 前に sh 自身の診断が付く場合がある。
+			if got := f.log(t); !strings.HasSuffix(got, "claude-sub launch: cannot inspect output directory\n") {
+				t.Errorf("診断 = %q; want 枠を確認できない旨", got)
+			}
+			f.requireNotStarted(t)
 		})
 	}
 }
