@@ -132,6 +132,10 @@ func TestReceiveRejectsInvalidReviewResult(t *testing.T) {
 		{"absolute location", "PASS", []object{finding("F1", "advisory", "new", "/tmp/file.go")}, "", ""},
 		{"parent location", "PASS", []object{finding("F1", "advisory", "new", "../file.go")}, "", ""},
 		{"empty location", "PASS", []object{finding("F1", "advisory", "new", "")}, "", ""},
+		{"leading dot slash", "PASS", []object{finding("F1", "advisory", "new", "./file.go")}, "", ""},
+		{"trailing slash", "PASS", []object{finding("F1", "advisory", "new", "internal/runner/")}, "", ""},
+		{"empty finding ID", "PASS", []object{finding("", "advisory", "new", nil)}, "", ""},
+		{"empty finding content", "PASS", []object{{"id": "F1", "content": "", "severity": "advisory", "origin": "new", "location": nil}}, "", ""},
 		{"summary on review", "PASS", []object{}, "変更", ""},
 		{"commit message on review", "PASS", []object{}, "", "案"},
 	} {

@@ -6,9 +6,9 @@
     "version": {"type": "integer", "enum": [1]},
     "stage": {"type": "string", "enum": ["implementation", "code-review"]},
     "targetSha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
-    "runId": {"type": "string", "minLength": 1},
+    "runId": {"type": "string"},
     "technicalVerdict": {"type": "string", "enum": ["PASS", "REVISE", "ESCALATE"]},
-    "report": {"type": "string", "minLength": 1},
+    "report": {"type": "string"},
     "unperformedChecks": {
       "type": "array",
       "items": {
@@ -16,9 +16,9 @@
         "additionalProperties": false,
         "required": ["checkId", "content", "reason"],
         "properties": {
-          "checkId": {"type": "string", "minLength": 1},
-          "content": {"type": "string", "minLength": 1},
-          "reason": {"type": "string", "minLength": 1}
+          "checkId": {"type": "string"},
+          "content": {"type": "string"},
+          "reason": {"type": "string"}
         }
       }
     },
@@ -29,20 +29,21 @@
         "additionalProperties": false,
         "required": ["id", "content", "severity", "origin", "location"],
         "properties": {
-          "id": {"type": "string", "minLength": 1},
-          "content": {"type": "string", "minLength": 1},
+          "id": {"type": "string"},
+          "content": {"type": "string"},
           "severity": {"type": "string", "enum": ["blocking", "advisory"]},
           "origin": {"type": "string", "enum": ["new", "continued"]},
           "location": {
+            "description": "Repository-relative file path without a leading ./ or trailing /. Use null for directories or when a specific file cannot be identified.",
             "anyOf": [
-              {"type": "string", "minLength": 1, "description": "Repository-relative path"},
+              {"type": "string"},
               {"type": "null"}
             ]
           }
         }
       }
     },
-    "resolvedFindingIds": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "resolvedFindingIds": {"type": "array", "items": {"type": "string"}},
     "changeSummary": {"type": "string"},
     "commitMessage": {"type": "string"}
   }
