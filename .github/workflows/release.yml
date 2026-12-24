@@ -10,6 +10,7 @@ permissions:
 
 env:
   GO_TOOLCHAIN_VERSION: '1.27.5'
+  GOVULNCHECK_VERSION: 'v1.11.0'
   GOTOOLCHAIN: local
 
 jobs:
@@ -53,6 +54,51 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: go test -race -count=1 ./...
+
+      - name: Cache govulncheck binary
+        id: cache-govulncheck
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/agent-runner-tools/govulncheck/bin
+          key: govulncheck-${{ runner.os }}-${{ runner.arch }}-go${{ env.GO_TOOLCHAIN_VERSION }}-${{ env.GOVULNCHECK_VERSION }}
+
+      - name: Install govulncheck built with pinned Go toolchain
+        if: steps.cache-govulncheck.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/.cache/agent-runner-tools/govulncheck/bin"
+          GOBIN="${HOME}/.cache/agent-runner-tools/govulncheck/bin" go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+
+      - name: Verify govulncheck version and build toolchain
+        run: |
+          set -euo pipefail
+          govulncheck_bin="${HOME}/.cache/agent-runner-tools/govulncheck/bin/govulncheck"
+          echo "${HOME}/.cache/agent-runner-tools/govulncheck/bin" >> "${GITHUB_PATH}"
+
+          bin_meta="$(go version -m "${govulncheck_bin}")"
+          bin_ver="${bin_meta%%$'\n'*}"
+          echo "${bin_ver}"
+          case "${bin_ver}" in
+            *": go${GO_TOOLCHAIN_VERSION}") ;;
+            *)
+              echo "Unexpected govulncheck binary Go toolchain: ${bin_ver} (expected go${GO_TOOLCHAIN_VERSION})" >&2
+              exit 1
+              ;;
+          esac
+
+          vuln_ver="$("${govulncheck_bin}" -version)"
+          echo "${vuln_ver}"
+          if ! grep -Fx -- "Go: go${GO_TOOLCHAIN_VERSION}" >/dev/null <<< "${vuln_ver}"; then
+            echo "Unexpected Go version reported by govulncheck -version (expected Go: go${GO_TOOLCHAIN_VERSION})" >&2
+            exit 1
+          fi
+          if ! grep -Fx -- "Scanner: govulncheck@${GOVULNCHECK_VERSION}" >/dev/null <<< "${vuln_ver}"; then
+            echo "Unexpected scanner version reported by govulncheck -version (expected Scanner: govulncheck@${GOVULNCHECK_VERSION})" >&2
+            exit 1
+          fi
+
+      - name: Run govulncheck
+        run: govulncheck ./...
 
       - name: Build release archives
         env:
@@ -135,6 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "${TAG_NAME}" dist/agent-runner_*.tar.gz dist/SHA256SUMS \
+            --draft \
             --verify-tag \
             --title "${TAG_NAME}" \
             --generate-notes
