@@ -42,6 +42,9 @@ func TestGeneratedRoutesSubmitCandidateJobs(t *testing.T) {
 		routes = append(routes, route{stage.stage + "@copilot", "copilot-" + stage.stage})
 		routes = append(routes, route{stage.stage, stage.defaultCLI + "-" + stage.stage})
 	}
+	for _, stage := range []string{"implementation", "code-review"} {
+		routes = append(routes, route{stage + "@claude-sub", "claude-sub-" + stage})
+	}
 	for _, jobType := range jobTypes {
 		routes = append(routes, route{jobType, jobType})
 	}
@@ -69,7 +72,7 @@ func TestGeneratedRoutesSubmitCandidateJobs(t *testing.T) {
 func TestGeneratedRoutesRejectUnregisteredSelectors(t *testing.T) {
 	w := loadWorkflow(t)
 	candidate := generateWorkflowCandidate(t)
-	selectors := []string{"implementation@unregistered", "unregistered@copilot"}
+	selectors := []string{"implementation@unregistered", "unregistered@copilot", "plan-review@claude-sub", "claude-sub-implementation"}
 	for _, stage := range generatedStages {
 		selectors = append(selectors, "copilot-"+stage.stage)
 	}

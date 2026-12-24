@@ -53,7 +53,7 @@ func writeWorkflowProfiles(t *testing.T, root, worktrees string) string {
 		t.Fatal(err)
 	}
 	paths := map[string]string{"/ABSOLUTE/PATH/TO/WORKTREES": worktrees}
-	for _, cli := range []string{"claude", "codex", "copilot"} {
+	for _, cli := range []string{"claude", "codex", "copilot", "claude-sub-exec"} {
 		executable := filepath.Join(root, cli)
 		if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 99\n"), 0o700); err != nil {
 			t.Fatal(err)
@@ -98,6 +98,9 @@ func requireCandidateInvocation(t *testing.T, candidate generatedCandidate, body
 		t.Fatalf("送信された値で %q を展開できない: %v", request.Type, err)
 	}
 	cli, _, _ := strings.Cut(wantType, "-")
+	if strings.HasPrefix(wantType, "claude-sub-") {
+		cli = "claude-sub-exec"
+	}
 	if want := filepath.Join(candidate.root, cli); inv.Executable != want {
 		t.Errorf("実行ファイル = %q; want %q", inv.Executable, want)
 	}

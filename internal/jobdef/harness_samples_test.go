@@ -34,7 +34,7 @@ const (
 	sampleWorkDir = "issue-46"
 )
 
-// stages は D04 で固定された7工程。
+// stages は配布サンプルの全7工程。
 var stages = []string{
 	"pre-investigation",
 	"implementation-planning",
@@ -50,20 +50,26 @@ type cliSample struct {
 	cli        string
 	file       string
 	execMarker string
+	// stages は当該サンプルが定義する工程。サブスクリプション用の定義は全工程を持たない。
+	stages []string
 }
 
 var (
-	claudeSample  = cliSample{cli: "claude", file: "examples/jobs/claude.json", execMarker: "/ABSOLUTE/PATH/TO/claude"}
-	codexSample   = cliSample{cli: "codex", file: "examples/jobs/codex.json", execMarker: "/ABSOLUTE/PATH/TO/codex"}
-	copilotSample = cliSample{cli: "copilot", file: "examples/jobs/copilot.json", execMarker: "/ABSOLUTE/PATH/TO/copilot"}
-	cliSamples    = []cliSample{claudeSample, codexSample, copilotSample}
+	claudeSample    = &cliSample{"claude", "examples/jobs/claude.json", "/ABSOLUTE/PATH/TO/claude", stages}
+	codexSample     = &cliSample{"codex", "examples/jobs/codex.json", "/ABSOLUTE/PATH/TO/codex", stages}
+	copilotSample   = &cliSample{"copilot", "examples/jobs/copilot.json", "/ABSOLUTE/PATH/TO/copilot", stages}
+	claudeSubSample = &cliSample{
+		"claude-sub", "examples/jobs/claude-sub.json", "/ABSOLUTE/PATH/TO/claude-sub-exec",
+		[]string{"implementation", "code-review"},
+	}
+	cliSamples = []*cliSample{claudeSample, codexSample, copilotSample, claudeSubSample}
 )
 
 // jobType は工程に対応する当該 CLI の種別名を返す。
-func (s cliSample) jobType(stage string) string { return s.cli + "-" + stage }
+func (s *cliSample) jobType(stage string) string { return s.cli + "-" + stage }
 
 // raw は配布サンプルの原文をバイト列のまま読む。
-func (s cliSample) raw(t *testing.T) []byte {
+func (s *cliSample) raw(t *testing.T) []byte {
 	t.Helper()
 
 	data, err := os.ReadFile(filepath.Join(repoRoot, s.file))
@@ -117,7 +123,7 @@ type substitution struct {
 // マーカーだけを、一時実体のパスを JSON 文字列として符号化した値へ置換する。
 // 引数・標準入力テンプレート内のマーカー（--settings 内のエスケープされた文字列を含む）は、
 // キーと値の組として現れないため置換されない。件数の妥当性は呼び出し側が判定する。
-func substituteMarkers(t *testing.T, data []byte, s cliSample, env sampleEnv) substitution {
+func substituteMarkers(t *testing.T, data []byte, s *cliSample, env sampleEnv) substitution {
 	t.Helper()
 
 	execPattern := markerValuePattern("executable", s.execMarker)
@@ -149,15 +155,15 @@ func keyValueReplacement(t *testing.T, key, path string) []byte {
 	return append([]byte(`"`+key+`"${1}:${2}`), escaped...)
 }
 
-// mustSubstitute は7件ずつの executable・baseDir マーカーを置換できたことを確認する。
+// mustSubstitute は定義数と同じ件数の executable・baseDir マーカーを置換できたことを確認する。
 // 置換を元に戻すと原文と一致することも確認し、マーカー以外を変更していないことを保証する。
-func mustSubstitute(t *testing.T, data []byte, s cliSample, env sampleEnv) []byte {
+func mustSubstitute(t *testing.T, data []byte, s *cliSample, env sampleEnv) []byte {
 	t.Helper()
 
 	sub := substituteMarkers(t, data, s, env)
-	if sub.executable != len(stages) || sub.baseDir != len(stages) {
+	if sub.executable != len(s.stages) || sub.baseDir != len(s.stages) {
 		t.Fatalf("%s: 置換したマーカー数 executable=%d baseDir=%d; want %d ずつ",
-			s.file, sub.executable, sub.baseDir, len(stages))
+			s.file, sub.executable, sub.baseDir, len(s.stages))
 	}
 	if !bytes.Equal(restoreMarkers(t, sub.data, s, env), data) {
 		t.Fatalf("%s: 置換を戻した結果が原文と一致しない（マーカー以外が変化した）", s.file)
@@ -166,7 +172,7 @@ func mustSubstitute(t *testing.T, data []byte, s cliSample, env sampleEnv) []byt
 }
 
 // restoreMarkers は substituteMarkers の逆変換を行う。
-func restoreMarkers(t *testing.T, data []byte, s cliSample, env sampleEnv) []byte {
+func restoreMarkers(t *testing.T, data []byte, s *cliSample, env sampleEnv) []byte {
 	t.Helper()
 
 	restored := data
@@ -185,7 +191,7 @@ func restoreMarkers(t *testing.T, data []byte, s cliSample, env sampleEnv) []byt
 }
 
 // parseSample は配布原文を置換して製品パーサで読み込む。
-func parseSample(t *testing.T, s cliSample, env sampleEnv) *jobdef.Set {
+func parseSample(t *testing.T, s *cliSample, env sampleEnv) *jobdef.Set {
 	t.Helper()
 
 	set, err := jobdef.Parse(mustSubstitute(t, s.raw(t), s, env))
@@ -196,7 +202,7 @@ func parseSample(t *testing.T, s cliSample, env sampleEnv) *jobdef.Set {
 }
 
 // prepareSample は配布サンプルの当該工程を、依頼番号と事前作成済みの割当 Worktree で展開する。
-func prepareSample(t *testing.T, s cliSample, stage string) (jobdef.Invocation, sampleEnv) {
+func prepareSample(t *testing.T, s *cliSample, stage string) (jobdef.Invocation, sampleEnv) {
 	t.Helper()
 
 	env := newSampleEnv(t, s.cli)

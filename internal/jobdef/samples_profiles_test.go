@@ -44,6 +44,9 @@ func TestSampleProfileRoutes(t *testing.T) {
 		}
 		want = append(want, stage+"\t"+defaultCLI.jobType(stage))
 		for _, s := range cliSamples {
+			if !slices.Contains(s.stages, stage) {
+				continue
+			}
 			jobType := s.jobType(stage)
 			want = append(want, stage+"@"+s.cli+"\t"+jobType)
 			if s == codexSample || s == claudeSample {
@@ -75,14 +78,14 @@ func generateSampleProfiles(t *testing.T) string {
 			}
 		}
 		sub := substituteMarkers(t, data, s, env)
-		if sub.executable != 7 {
-			t.Fatalf("%s の executable マーカーは %d 件; want 7", s.cli, sub.executable)
+		if sub.executable != len(s.stages) {
+			t.Fatalf("%s の executable マーカーは %d 件; want %d", s.cli, sub.executable, len(s.stages))
 		}
 		baseMarkers += sub.baseDir
 		data = sub.data
 	}
-	if baseMarkers != 21 {
-		t.Fatalf("baseDir マーカーは %d 件; want 21", baseMarkers)
+	if baseMarkers != 23 {
+		t.Fatalf("baseDir マーカーは %d 件; want 23", baseMarkers)
 	}
 
 	config := filepath.Join(env.root, "profiles.json")
