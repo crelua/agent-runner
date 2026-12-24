@@ -29,6 +29,9 @@ RestartSec=10s
 
 # HTTP drain（10秒）に子プロセスの回収と SQLite 終了処理の余裕を加える。
 KillSignal=SIGTERM
+# SIGTERM は serve だけに送り、ジョブの停止と記録は serve に任せる。
+# 既定の control-group では子にも同時に届き、停止理由が shutdown でなく nonzero_exit になり得る。
+KillMode=mixed
 TimeoutStopSec=30
 
 StandardOutput=journal

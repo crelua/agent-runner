@@ -24,9 +24,11 @@
 
 最小の定義ファイル（[examples/jobs/minimal.json](examples/jobs/minimal.json)）を使って、ローカルで 1 件ジョブを実行する手順です。
 
-### 1. ビルド
+### 1. バイナリの用意
 
-必要なもの: Go `1.27.5`、Git
+GitHub Releases のアーカイブを使う場合は、展開したディレクトリへ移動して手順 2 に進みます（`agent-runner` 本体と `examples/`・`docs/` が入っています）。
+
+ソースからビルドする場合に必要なもの: Go `1.27.5`、Git
 
 ```bash
 git clone https://github.com/crelua/agent-runner.git
@@ -37,9 +39,12 @@ CGO_ENABLED=0 go build -trimpath -o ./agent-runner ./cmd/agent-runner
 ### 2. 作業領域と最小ジョブ定義の準備
 
 ```bash
-mkdir -p /tmp/ar-demo/data /tmp/ar-demo/workspace
+mkdir -p /tmp/ar-demo/workspace
 cp examples/jobs/minimal.json /tmp/ar-demo/jobs.json
+(umask 077 && openssl rand -hex 32 > /tmp/ar-demo/token)
 ```
+
+データディレクトリ（`/tmp/ar-demo/data`）は `serve` が初回起動時に権限 `0700` で作成します。自分で作る場合も `0700` にしてください（それ以外の権限では起動を拒否します）。
 
 `/tmp/ar-demo/jobs.json` を開き、2 箇所のプレースホルダを実パスへ書き換えます（`cat` のパスは `command -v cat` で確認してください）。
 
@@ -52,19 +57,22 @@ cp examples/jobs/minimal.json /tmp/ar-demo/jobs.json
 export AGENT_RUNNER_PORT=18080
 export AGENT_RUNNER_DATA_DIR=/tmp/ar-demo/data
 export AGENT_RUNNER_CONFIG=/tmp/ar-demo/jobs.json
-export AGENT_RUNNER_TOKEN="$(openssl rand -hex 32)"
+IFS= read -r AGENT_RUNNER_TOKEN < /tmp/ar-demo/token && export AGENT_RUNNER_TOKEN
 
 ./agent-runner serve
 ```
 
 ### 4. ジョブの投入と結果確認（別ターミナル）
 
-サーバーを起動した環境と同じ `AGENT_RUNNER_PORT` と `AGENT_RUNNER_TOKEN` を設定して実行します。
+手順 1 と同じディレクトリで、サーバーと同じポートとトークンを設定します。`ar_curl` は、トークンをコマンドライン引数に出さずに `curl` へ渡す関数です。
 
 ```bash
+export AGENT_RUNNER_PORT=18080
+IFS= read -r AGENT_RUNNER_TOKEN < /tmp/ar-demo/token && export AGENT_RUNNER_TOKEN
+ar_curl() { printf 'header = "Authorization: Bearer %s"\n' "$AGENT_RUNNER_TOKEN" | curl --config - -fsS --noproxy '*' "$@"; }
+
 # 生存確認
-curl -fsS -H "Authorization: Bearer $AGENT_RUNNER_TOKEN" \
-  "http://127.0.0.1:${AGENT_RUNNER_PORT}/healthz"
+ar_curl "http://127.0.0.1:${AGENT_RUNNER_PORT}/healthz"
 
 # ジョブ投入
 ./agent-runner submit \
@@ -73,12 +81,20 @@ curl -fsS -H "Authorization: Bearer $AGENT_RUNNER_TOKEN" \
   --param name=world
 ```
 
-返却されたジョブ ID（`<job_id>`）を指定して状態と出力を確認します。
+返却されたジョブ ID（`{"id":"1",...}` の `id`。初回は `1`）を指定して状態を確認します。
 
 ```bash
-curl -fsS -H "Authorization: Bearer $AGENT_RUNNER_TOKEN" \
-  "http://127.0.0.1:${AGENT_RUNNER_PORT}/jobs/<job_id>"
+JOB_ID=1
+ar_curl "http://127.0.0.1:${AGENT_RUNNER_PORT}/jobs/${JOB_ID}"
 ```
+
+`state` が `succeeded` になったら、ジョブの出力をログファイルで確認します（API は出力そのものを返しません）。`Hello, world!` と表示されれば成功です。
+
+```bash
+cat "/tmp/ar-demo/data/logs/${JOB_ID}.log"
+```
+
+サーバーは起動した端末で `Ctrl-C` を押すと停止します。
 
 本格的な運用手順（固定プロファイル、GitHub Actions self-hosted runner 連携、`launchd` 常駐、セキュリティ境界の確認事項など）は [docs/usage.md](docs/usage.md) を参照してください。
 
@@ -97,8 +113,8 @@ curl -fsS -H "Authorization: Bearer $AGENT_RUNNER_TOKEN" \
 - 基本設計: [docs/architecture.md](docs/architecture.md)
 - セキュリティポリシー: [SECURITY.md](SECURITY.md)
 - セキュリティリスク受容台帳: [docs/security-risk-register.md](docs/security-risk-register.md)
-- プロジェクト固有規約: [.agents/project.md](.agents/project.md)
-- 共通行動規範: [AGENTS.md](AGENTS.md)
+- プロジェクト固有規約: [.agents/project.md](https://github.com/crelua/agent-runner/blob/main/.agents/project.md)
+- 共通行動規範: [AGENTS.md](https://github.com/crelua/agent-runner/blob/main/AGENTS.md)
 - 共通コーディング規約: [docs/coding-guidelines.md](docs/coding-guidelines.md)
 - Go コーディング規約: [docs/go-coding-guidelines.md](docs/go-coding-guidelines.md)
 - 開発ワークフロー規約: [docs/development-workflow.md](docs/development-workflow.md)
@@ -106,3 +122,5 @@ curl -fsS -H "Authorization: Bearer $AGENT_RUNNER_TOKEN" \
 ## ライセンス
 
 [MIT License](LICENSE)
+
+GitHub Releases のアーカイブには、バイナリに組み込まれる第三者ソフトウェアのライセンスを `THIRD_PARTY_LICENSES/` に同梱します。

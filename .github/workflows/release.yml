@@ -13,15 +13,15 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  release:
-    name: Build and publish release archives
+  build:
+    name: Test and build release archives
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup pinned Go toolchain
         uses: actions/setup-go@v5
@@ -64,26 +64,77 @@ jobs:
           for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
             os="${target%/*}"
             arch="${target#*/}"
-            stage="dist/stage-${os}-${arch}"
-            mkdir -p "${stage}"
+            name="agent-runner_${TAG_NAME}_${os}_${arch}"
+            stage="dist/${name}"
+            licenses="${stage}/THIRD_PARTY_LICENSES"
+            mkdir -p "${licenses}/go"
 
             GOOS="${os}" GOARCH="${arch}" go build -trimpath -o "${stage}/agent-runner" ./cmd/agent-runner
-            cp LICENSE README.md SECURITY.md "${stage}/"
+            cp -R LICENSE README.md SECURITY.md docs examples "${stage}/"
+            find "${stage}/examples" -name '*_test.go' -delete
 
-            archive="agent-runner_${TAG_NAME}_${os}_${arch}.tar.gz"
-            tar -C "${stage}" -czf "dist/${archive}" agent-runner LICENSE README.md SECURITY.md
+            # バイナリに組み込まれる Go 標準ライブラリと依存モジュールのライセンスを同梱する。
+            cp "$(go env GOROOT)/LICENSE" "${licenses}/go/"
+            modules="$(GOOS="${os}" GOARCH="${arch}" go list -deps \
+              -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' \
+              ./cmd/agent-runner | sort -u)"
+            while read -r module version dir; do
+              dest="${licenses}/${module}@${version}"
+              mkdir -p "${dest}"
+              # 該当ファイルがなければ find は空になり、下の検査で停止する。
+              find "${dir}" -maxdepth 1 -type f \
+                \( -iname 'LICENSE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) \
+                -exec cp {} "${dest}/" \;
+              if [ -z "$(ls -A "${dest}")" ]; then
+                echo "No license file found for ${module}@${version}" >&2
+                exit 1
+              fi
+            done <<< "${modules}"
+            chmod -R u+w "${licenses}"
+
+            tar -C dist -czf "dist/${name}.tar.gz" "${name}"
             rm -rf "${stage}"
           done
 
           (cd dist && sha256sum agent-runner_*.tar.gz > SHA256SUMS)
           ls -lh dist/
 
+      - name: Upload release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archives
+          path: |
+            dist/agent-runner_*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  # 書込権限は公開ジョブだけに与え、このジョブではリポジトリのコードを実行しない。
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          name: release-archives
+          path: dist
+
+      - name: Verify checksums
+        run: cd dist && sha256sum --check SHA256SUMS
+
       - name: Publish GitHub Release
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           gh release create "${TAG_NAME}" dist/agent-runner_*.tar.gz dist/SHA256SUMS \
+            --verify-tag \
             --title "${TAG_NAME}" \
             --generate-notes
