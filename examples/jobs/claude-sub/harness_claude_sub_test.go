@@ -132,7 +132,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(f.bin, "endpoint"), f.api.url, 0o600)
-	for _, unused := range []string{"codex", "copilot"} {
+	for _, unused := range []string{"codex", "copilot", "codex-sub"} {
 		writeFile(t, filepath.Join(f.bin, unused), "#!/bin/sh\nexit 99\n", 0o700)
 	}
 	f.install(t)

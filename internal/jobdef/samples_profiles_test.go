@@ -15,7 +15,7 @@ const sampleProfiles = repoRoot + "/examples/jobs/profiles.json"
 
 // TestSampleProfileProjections は既存パスの配布物と公式設定の投影がバイト単位で一致することを確認する。
 func TestSampleProfileProjections(t *testing.T) {
-	for _, s := range cliSamples {
+	for _, s := range append(slices.Clone(cliSamples), codexSubSample) {
 		t.Run(s.cli, func(t *testing.T) {
 			if err := profilegen.CheckProjection(sampleProfiles, s.cli, filepath.Join(repoRoot, s.file)); err != nil {
 				t.Fatal(err)
@@ -55,6 +55,11 @@ func TestSampleProfileRoutes(t *testing.T) {
 			mustLookup(t, jobs, jobType)
 		}
 	}
+	for _, stage := range []string{"implementation", "code-review"} {
+		jobType := codexSubSample.jobType(stage)
+		want = append(want, stage+"@codex-sub\t"+jobType)
+		mustLookup(t, jobs, jobType)
+	}
 	slices.Sort(want)
 	if string(data) != strings.Join(want, "\n")+"\n" {
 		t.Errorf("公式設定の routes.tsv が期待する既定・上書き・旧 selector と一致しない: %q", data)
@@ -70,7 +75,7 @@ func generateSampleProfiles(t *testing.T) string {
 	}
 	env := newSampleEnv(t, "codex")
 	baseMarkers := 0
-	for _, s := range cliSamples {
+	for _, s := range append(slices.Clone(cliSamples), codexSubSample) {
 		env.executable = filepath.Join(env.root, "bin", s.cli)
 		if s != codexSample {
 			if err := writeExecutable(env.executable); err != nil {
@@ -84,8 +89,8 @@ func generateSampleProfiles(t *testing.T) string {
 		baseMarkers += sub.baseDir
 		data = sub.data
 	}
-	if baseMarkers != 23 {
-		t.Fatalf("baseDir マーカーは %d 件; want 23", baseMarkers)
+	if baseMarkers != 25 {
+		t.Fatalf("baseDir マーカーは %d 件; want 25", baseMarkers)
 	}
 
 	config := filepath.Join(env.root, "profiles.json")
