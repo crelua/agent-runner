@@ -10,12 +10,12 @@
 
 Codex と Claude の実測は認証なしの起動時挙動まで、Copilot は Linux モック 7 工程と macOS での実認証 1 工程（`integration-test`）までです。いずれも、全工程を通した実認証推論での有効モデル・推論レベル、契約上の利用可否、課金、クォータ到達時の挙動は導入先の隔離環境で確認します。一次実測ログ: [Codex・Claude](https://github.com/crelua/agent-runner/issues/58#issuecomment-7901970588)、[Copilot](https://github.com/crelua/agent-runner/issues/73#issuecomment-7909470250)、[Copilot の配布定義と管理設定の組合せ](https://github.com/crelua/agent-runner/pull/81#issuecomment-7933548928)、[Copilot の macOS 実認証・Seatbelt 確認](https://github.com/crelua/agent-runner/issues/85#issuecomment-7936422575)
 
-既定は計画レビュー・コードレビューで Claude、残りの工程で Codex です。各工程は `<工程>@codex`、`<工程>@claude`、`<工程>@copilot` を明示指定できます。旧ラベル `agent:<cli>-<工程>` の selector は Codex と Claude だけが保持し、Copilot にはありません。共有する投入枠は全定義・全入口を通じて高々1件です。
+既定は計画レビュー・コードレビューで Claude、残りの工程で Codex です。各工程は `<工程>@codex`、`<工程>@claude`、`<工程>@copilot` を明示指定できます。実装とコードレビューでは、サブスクリプションで動かす `implementation@claude-sub`、`code-review@claude-sub` も明示指定できます（[下記](#サブスクリプション用の-claude-code-定義claude-sub)）。旧ラベル `agent:<cli>-<工程>` の selector は Codex と Claude だけが保持し、Copilot、`claude-sub`、`codex-sub` にはありません。共有する投入枠は全定義・全入口を通じて高々1件です。
 
-`codex.json`、`claude.json`、`copilot.json`、`codex-sub.json` は agent 別の生成物です。リポジトリルートで編集元から再生成し、バイト一致を確認します。
+`codex.json`、`claude.json`、`copilot.json`、`claude-sub.json`、`codex-sub.json` は agent 別の生成物です。リポジトリルートで編集元から再生成し、バイト一致を確認します。
 
 ```sh
-for agent in codex claude copilot codex-sub; do
+for agent in codex claude copilot claude-sub codex-sub; do
   go run ./tools/profilegen/cmd/profilegen generate -config examples/jobs/profiles.json -agent "$agent" > "examples/jobs/$agent.json"
   go run ./tools/profilegen/cmd/profilegen check -config examples/jobs/profiles.json -agent "$agent" -file "examples/jobs/$agent.json"
 done
@@ -31,9 +31,38 @@ done
 
 - **Claude Code（7 定義）**: `envRedact` に `ANTHROPIC_API_KEY` を指定しています。
 - **GitHub Copilot CLI（7 定義）**: `envRedact` に `COPILOT_GITHUB_TOKEN` を指定しています（`--secret-env-vars=COPILOT_GITHUB_TOKEN` はそのまま維持しています）。
+- **サブスクリプション用の Claude Code（2 定義）**: `envRedact` に `CLAUDE_CODE_OAUTH_TOKEN` を指定しています。伏せ字はジョブログだけに働き、結果ファイルには及びません。
 - **Codex CLI（既存 7 定義、専用 2 定義）**: `envAllow` で秘密情報を渡していないため、`envRedact` は指定していません。
 
 伏せ字は保険であり、形が変わった値や途中で切れた値はログに残り得るため、ジョブログを外部へ出さない運用は引き続き維持します。
+
+## サブスクリプション用の Claude Code 定義（`claude-sub`）
+
+`claude-sub-implementation` と `claude-sub-code-review` は、API キーの代わりに `CLAUDE_CODE_OAUTH_TOKEN` を使い、[結果 v1](result-v1/README.md) を固定ファイルへ出します。モデルは両工程とも `claude-opus-5-6` です。対象は macOS で手動起動した `serve` に限ります。Linux では同じ読取制限の成立を確認していないため、未対応です。導入先での制限の実効性は未確認のため、確認できるまで有効にしません。使わない場合は、2 工程の `allow` の `claude-sub` と `profiles.claude-sub`・`agents.claude-sub` を正本から取り除きます。
+
+`serve` は [ラッパー `claude-sub-exec.sh`](claude-sub/claude-sub-exec.sh) を直接起動します。ラッパーはトークンと配置を確かめ、stdout だけを結果ファイルへ向けて `exec` で Claude Code に置き換わります。正本とラッパーの両方で、次のマーカーを同じ絶対実パスに置き換えます。
+
+| マーカー | 置換先と準備 |
+| --- | --- |
+| `/ABSOLUTE/PATH/TO/claude-sub-exec` | 管理者が保護した場所に置いたラッパー。`/ABSOLUTE/PATH/TO/claude` より先に置換する |
+| `/ABSOLUTE/PATH/TO/claude` | Claude Code の実行ファイル（ラッパー内） |
+| `/ABSOLUTE/PATH/TO/AGENT-RUNNER-CLAUDE-SUB-HOME` | この定義専用の HOME（ラッパー内）。空の `.claude/` を用意し、ログインしない。API キー用の定義や普段の HOME と共有しない |
+| `/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT` | 投入枠。`assignment/` に加え、予約ごとに空の実ディレクトリ `output/`（結果）と `cli-tmp/`（CLI 自身の一時領域）を用意する。実装では空の `tmp/` も用意する |
+| `/ABSOLUTE/PATH/TO/USER-HOME` | 利用者の普段の HOME（読書き拒否） |
+| `/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME` | `serve` のトークン・DB・ログを置く管理ディレクトリ（読書き拒否） |
+| `/ABSOLUTE/PATH/TO/GIT-COMMON-DIR` | 割当 Worktree の共通 Git ディレクトリ（読取のみ）。`git rev-parse --git-common-dir` の実パス |
+
+`WORKTREES` と `AGENT-RUNNER-TRUSTED` は既存の定義と同じです。拒否規則は許可より優先されるため、Worktree、投入枠、共通 Git ディレクトリ、CLI と開発ツールは、普段の HOME、`serve` の管理ディレクトリ、`/tmp`、`/var/tmp` の外に置きます。共通 Git ディレクトリは Worktree 群の外に置きます。
+
+失敗時は判定を受領せず、次の診断で認証の問題を識別します。
+
+| 状態 | 終端 | 診断の場所 |
+| --- | --- | --- |
+| トークンが未設定・空、または専用 HOME に保存済みログインがある | `failed`・`nonzero_exit` | ジョブログの `claude-sub launch: authentication: ...`。CLI は起動しない |
+| トークンが拒否された | `failed`・`nonzero_exit` | 結果ファイルの `is_error=true` と `api_error_status=401`。`subtype` は `success` になり得る |
+| 配置の不備 | `failed`・`nonzero_exit` | ジョブログの `claude-sub launch: ...` |
+
+結果ファイルがない場合や、これらに当てはまらない失敗では、認証が原因と断定しません。結果ファイルは生成内容を含むため、そのまま共有しません。
 
 ## GitHub Copilot CLI の導入前提
 

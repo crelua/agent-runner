@@ -11,10 +11,11 @@ import (
 	"github.com/crelua/agent-runner/internal/runner"
 )
 
-var codexSubSample = cliSample{
+var codexSubSample = &cliSample{
 	cli:        "codex-sub",
 	file:       "examples/jobs/codex-sub.json",
 	execMarker: "/ABSOLUTE/PATH/TO/codex-sub",
+	stages:     []string{"implementation", "code-review"},
 }
 
 // TestCodexSubInvocation は配布投影を直接子として起動し、固定引数、環境分離、失敗の伝達を確認する。
