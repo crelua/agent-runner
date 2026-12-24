@@ -65,8 +65,9 @@
     1. `go.mod` の `toolchain`（および必要に応じ `go` ディレクティブ）
     2. `.github/workflows/go.yml` の `GO_TOOLCHAIN_VERSION`
     3. `.github/workflows/security.yml` の `GO_TOOLCHAIN_VERSION`
-    4. `.agents/project.md` §3.2 の固定ツールチェーン表および各ツール導入・確認手順内の Go バージョン表記
-    5. `golangci-lint` および `govulncheck` のキャッシュキー（両ワークフローともキャッシュキーに `GO_TOOLCHAIN_VERSION` を含めており、更新により新 Go 版で再ビルド・バージョン検証されること。必要に応じてツールバージョン自体も更新・検証する）
+    4. `.github/workflows/release.yml` の `GO_TOOLCHAIN_VERSION`
+    5. `.agents/project.md` §3.2 の固定ツールチェーン表および各ツール導入・確認手順内の Go バージョン表記
+    6. `golangci-lint` および `govulncheck` のキャッシュキー（`go.yml`・`security.yml`・`release.yml` ともキャッシュキーに `GO_TOOLCHAIN_VERSION` を含めており、更新により新 Go 版で再ビルド・バージョン検証されること。必要に応じてツールバージョン自体も更新・検証する。`govulncheck` の版は `security.yml` と `release.yml` の `GOVULNCHECK_VERSION` を一致させる）
 - **運用制約・記録事項**:
   - 共有 CI（`.github/workflows/go.yml`、`.github/workflows/plan-validator.yml`、`.github/workflows/security.yml`）および `.golangci.yml` の規則を緩和しない。
   - 検証報告には、使用した `go version`、`golangci-lint --version`、実行環境（OS/アーキテクチャ）、コマンド、結果および CI 実行結果への参照を記録し、ローカルと CI の乖離を識別可能にする。
