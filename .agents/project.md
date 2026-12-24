@@ -58,15 +58,16 @@
   - `govulncheck ./...` は上記ローカル必須検証コマンドには含めず、`.github/workflows/security.yml` による CI 自動実行（§5 参照）とする（`vuln.go.dev` へ到達できない隔離実行環境で通常開発の必須検証が詰まるのを防ぐため）。
 - **`.github/workflows/security.yml` のマージ条件（手続き上の運用ゲート）と外部 DB 起因検出時の運用**:
   - **適用範囲**: `security.yml` の成功（既知脆弱性ゼロ）をマージ条件とする対象は、`security.yml` の `paths` フィルタ（`**/*.go`、`go.mod`、`go.sum`、`cmd/**`、`internal/**`、`.github/workflows/security.yml`）に該当してワークフローが起動する PR（Go 関連パスまたは `.github/workflows/security.yml` を変更するタスク PR、およびそれらを含む統合 PR）に限定する。文書のみの変更 PR（例：`docs/` のみ変更 PR 等）のように `security.yml` が起動しない PR は対象外とし、`workflow_dispatch` の強制は行わず通常の並列マージを妨げない。
-  - **強制手段**: 本リポジトリは GitHub のブランチ保護・必須ステータスチェック・ルールセット設定を利用しない（リポジトリ設定変更は対象外）ため、GitHub 側設定ではなく、マージ実行者（呼び出し元・人間）が該当 PR の `security.yml` 成功を確認する手続き上のマージ条件（運用ゲート）として運用する。
+  - **強制手段**: `security.yml` の成功は、GitHub の必須ステータスチェックでは強制せず、マージ実行者（呼び出し元・人間）が該当 PR で確認する手続き上のマージ条件（運用ゲート）として運用する。`paths` フィルタにより起動しない PR があり、必須チェックにすると当該 PR がマージできなくなるためである。`main` の保護（§4）とは別に扱う。
   - **外部 vuln DB 更新起因の検出時運用**: コード変更と無関係な外部 vuln DB（`vuln.go.dev`）更新起因で既知脆弱性が検出された場合は、無断で検査条件やチェック設定を緩和・除外したり、`go.mod` の `toolchain` や依存モジュールを更新したりせず、検出詳細（脆弱性 ID・対象パッケージ／標準ライブラリ・影響範囲・CI 実行結果 URL 等）を記録して人間判断（Go toolchain／依存更新、またはリスク受容判断）へ `ESCALATE` し、承認を経て解消する。
 - **Go toolchain 更新手順（同期更新）**:
   - 基準 Go toolchain を更新する場合は、以下の対象を同一変更で同期して更新する。
     1. `go.mod` の `toolchain`（および必要に応じ `go` ディレクティブ）
     2. `.github/workflows/go.yml` の `GO_TOOLCHAIN_VERSION`
     3. `.github/workflows/security.yml` の `GO_TOOLCHAIN_VERSION`
-    4. `.agents/project.md` §3.2 の固定ツールチェーン表および各ツール導入・確認手順内の Go バージョン表記
-    5. `golangci-lint` および `govulncheck` のキャッシュキー（両ワークフローともキャッシュキーに `GO_TOOLCHAIN_VERSION` を含めており、更新により新 Go 版で再ビルド・バージョン検証されること。必要に応じてツールバージョン自体も更新・検証する）
+    4. `.github/workflows/release.yml` の `GO_TOOLCHAIN_VERSION`
+    5. `.agents/project.md` §3.2 の固定ツールチェーン表および各ツール導入・確認手順内の Go バージョン表記
+    6. `golangci-lint` および `govulncheck` のキャッシュキー（`go.yml`・`security.yml`・`release.yml` ともキャッシュキーに `GO_TOOLCHAIN_VERSION` を含めており、更新により新 Go 版で再ビルド・バージョン検証されること。必要に応じてツールバージョン自体も更新・検証する。`govulncheck` の版は `security.yml` と `release.yml` の `GOVULNCHECK_VERSION` を一致させる）
 - **運用制約・記録事項**:
   - 共有 CI（`.github/workflows/go.yml`、`.github/workflows/plan-validator.yml`、`.github/workflows/security.yml`）および `.golangci.yml` の規則を緩和しない。
   - 検証報告には、使用した `go version`、`golangci-lint --version`、実行環境（OS/アーキテクチャ）、コマンド、結果および CI 実行結果への参照を記録し、ローカルと CI の乖離を識別可能にする。
@@ -75,8 +76,12 @@
 ## 4. 作業環境と Git 運用
 
 - `AGENTS.md` の専用 Worktree 規約および `docs/git-github-operations.md` に従う。
-- 初期環境・規約整備に限り、ユーザーが承認した範囲で `main` への直接コミットを認める。
+- `main` は GitHub のルールセット `protect-main` で保護する。変更は規約・文書の整備を含めて必ず PR を経由し、直接プッシュ・強制プッシュ・ブランチ削除は行わない（管理者にも例外を設けない）。
+  - 必要な承認数は `0` とする（単独の保守者が自身の PR を承認できないため）。`main` へのマージに人間の明示的な承認を要する規則（`AGENTS.md` §8）は変わらない。
+  - ルールセットの変更・無効化は、ユーザーの承認を得て行う。
 - 正式な開発は要求 Issue・親 PR を起点とした共通開発ワークフローに従う。
+- 要求 ID は、Google Drive のスプレッドシート「agent-runner 要求管理」（要求管理表）で採番・管理する。URL・ファイル ID はリポジトリに記載しない。
+  - 要求管理表を参照できない環境では、Issue 等から番号を推測して採番せず、人間に確認する。
 - Worktree の具体的な配置・命名・管理方法は呼び出し元の指定を優先する。
 
 ## 5. セキュリティ・成果物

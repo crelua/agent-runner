@@ -1,0 +1,17 @@
+{
+  "jobs": {
+    "echo-stdin": {
+      "executable": "/ABSOLUTE/PATH/TO/cat",
+      "baseDir": "/ABSOLUTE/PATH/TO/WORKSPACE",
+      "args": [],
+      "stdinTemplate": "Hello, {{name}}!\n",
+      "parameters": {
+        "name": null
+      },
+      "envAllow": [
+        "PATH"
+      ],
+      "timeoutSeconds": 60
+    }
+  }
+}

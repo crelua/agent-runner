@@ -1,0 +1,187 @@
+name: Release binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  GO_TOOLCHAIN_VERSION: '1.27.5'
+  GOVULNCHECK_VERSION: 'v1.11.0'
+  GOTOOLCHAIN: local
+
+jobs:
+  build:
+    name: Test and build release archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_TOOLCHAIN_VERSION }}
+          check-latest: false
+          cache: true
+
+      - name: Verify Go toolchain
+        run: |
+          set -euo pipefail
+          go_ver="$(go version)"
+          echo "${go_ver}"
+          case "${go_ver}" in
+            *"go${GO_TOOLCHAIN_VERSION} "*) ;;
+            *)
+              echo "Unexpected Go version: ${go_ver} (expected go${GO_TOOLCHAIN_VERSION})" >&2
+              exit 1
+              ;;
+          esac
+
+          mod_toolchain="$(awk '$1 == "toolchain" { print $2; exit }' go.mod)"
+          if [ "${mod_toolchain}" != "go${GO_TOOLCHAIN_VERSION}" ]; then
+            echo "go.mod toolchain (${mod_toolchain}) does not match pinned CI toolchain (go${GO_TOOLCHAIN_VERSION})" >&2
+            exit 1
+          fi
+
+      - name: Run unit tests with race detector
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 ./...
+
+      - name: Cache govulncheck binary
+        id: cache-govulncheck
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/agent-runner-tools/govulncheck/bin
+          key: govulncheck-${{ runner.os }}-${{ runner.arch }}-go${{ env.GO_TOOLCHAIN_VERSION }}-${{ env.GOVULNCHECK_VERSION }}
+
+      - name: Install govulncheck built with pinned Go toolchain
+        if: steps.cache-govulncheck.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/.cache/agent-runner-tools/govulncheck/bin"
+          GOBIN="${HOME}/.cache/agent-runner-tools/govulncheck/bin" go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+
+      - name: Verify govulncheck version and build toolchain
+        run: |
+          set -euo pipefail
+          govulncheck_bin="${HOME}/.cache/agent-runner-tools/govulncheck/bin/govulncheck"
+          echo "${HOME}/.cache/agent-runner-tools/govulncheck/bin" >> "${GITHUB_PATH}"
+
+          bin_meta="$(go version -m "${govulncheck_bin}")"
+          bin_ver="${bin_meta%%$'\n'*}"
+          echo "${bin_ver}"
+          case "${bin_ver}" in
+            *": go${GO_TOOLCHAIN_VERSION}") ;;
+            *)
+              echo "Unexpected govulncheck binary Go toolchain: ${bin_ver} (expected go${GO_TOOLCHAIN_VERSION})" >&2
+              exit 1
+              ;;
+          esac
+
+          vuln_ver="$("${govulncheck_bin}" -version)"
+          echo "${vuln_ver}"
+          if ! grep -Fx -- "Go: go${GO_TOOLCHAIN_VERSION}" >/dev/null <<< "${vuln_ver}"; then
+            echo "Unexpected Go version reported by govulncheck -version (expected Go: go${GO_TOOLCHAIN_VERSION})" >&2
+            exit 1
+          fi
+          if ! grep -Fx -- "Scanner: govulncheck@${GOVULNCHECK_VERSION}" >/dev/null <<< "${vuln_ver}"; then
+            echo "Unexpected scanner version reported by govulncheck -version (expected Scanner: govulncheck@${GOVULNCHECK_VERSION})" >&2
+            exit 1
+          fi
+
+      - name: Run govulncheck
+        run: govulncheck ./...
+
+      - name: Build release archives
+        env:
+          CGO_ENABLED: '0'
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            name="agent-runner_${TAG_NAME}_${os}_${arch}"
+            stage="dist/${name}"
+            licenses="${stage}/THIRD_PARTY_LICENSES"
+            mkdir -p "${licenses}/go"
+
+            GOOS="${os}" GOARCH="${arch}" go build -trimpath -o "${stage}/agent-runner" ./cmd/agent-runner
+            cp -R LICENSE README.md SECURITY.md docs examples "${stage}/"
+            find "${stage}/examples" -name '*_test.go' -delete
+
+            # バイナリに組み込まれる Go 標準ライブラリと依存モジュールのライセンスを同梱する。
+            cp "$(go env GOROOT)/LICENSE" "${licenses}/go/"
+            modules="$(GOOS="${os}" GOARCH="${arch}" go list -deps \
+              -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' \
+              ./cmd/agent-runner | sort -u)"
+            while read -r module version dir; do
+              dest="${licenses}/${module}@${version}"
+              mkdir -p "${dest}"
+              # 該当ファイルがなければ find は空になり、下の検査で停止する。
+              find "${dir}" -maxdepth 1 -type f \
+                \( -iname 'LICENSE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) \
+                -exec cp {} "${dest}/" \;
+              if [ -z "$(ls -A "${dest}")" ]; then
+                echo "No license file found for ${module}@${version}" >&2
+                exit 1
+              fi
+            done <<< "${modules}"
+            chmod -R u+w "${licenses}"
+
+            tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+            rm -rf "${stage}"
+          done
+
+          (cd dist && sha256sum agent-runner_*.tar.gz > SHA256SUMS)
+          ls -lh dist/
+
+      - name: Upload release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archives
+          path: |
+            dist/agent-runner_*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  # 書込権限は公開ジョブだけに与え、このジョブではリポジトリのコードを実行しない。
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          name: release-archives
+          path: dist
+
+      - name: Verify checksums
+        run: cd dist && sha256sum --check SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "${TAG_NAME}" dist/agent-runner_*.tar.gz dist/SHA256SUMS \
+            --draft \
+            --verify-tag \
+            --title "${TAG_NAME}" \
+            --generate-notes
