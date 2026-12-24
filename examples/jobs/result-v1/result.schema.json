@@ -1,0 +1,49 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "stage", "targetSha", "runId", "technicalVerdict", "report", "unperformedChecks", "findings", "resolvedFindingIds", "changeSummary", "commitMessage"],
+  "properties": {
+    "version": {"type": "integer", "enum": [1]},
+    "stage": {"type": "string", "enum": ["implementation", "code-review"]},
+    "targetSha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "runId": {"type": "string", "minLength": 1},
+    "technicalVerdict": {"type": "string", "enum": ["PASS", "REVISE", "ESCALATE"]},
+    "report": {"type": "string", "minLength": 1},
+    "unperformedChecks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["checkId", "content", "reason"],
+        "properties": {
+          "checkId": {"type": "string", "minLength": 1},
+          "content": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "content", "severity", "origin", "location"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "content": {"type": "string", "minLength": 1},
+          "severity": {"type": "string", "enum": ["blocking", "advisory"]},
+          "origin": {"type": "string", "enum": ["new", "continued"]},
+          "location": {
+            "anyOf": [
+              {"type": "string", "minLength": 1, "description": "Repository-relative path"},
+              {"type": "null"}
+            ]
+          }
+        }
+      }
+    },
+    "resolvedFindingIds": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "changeSummary": {"type": "string"},
+    "commitMessage": {"type": "string"}
+  }
+}
