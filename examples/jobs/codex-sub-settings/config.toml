@@ -13,7 +13,7 @@ hooks = false
 plugins = false
 apps = false
 memories = false
-request_permissions = false
+exec_permission_approvals = false
 
 [mcp_servers]
 
@@ -46,6 +46,9 @@ GOTELEMETRY = "off"
 ":root" = "deny"
 ":minimal" = "read"
 ":slash_tmp" = "deny"
+# Codex CLI 0.174.0 では、この2行がないと両権限で /var/tmp（実体は /private/var/tmp）に書き込めた。リンクと実体の両方を拒否する。
+"/var/tmp" = "deny"
+"/private/var/tmp" = "deny"
 "/ABSOLUTE/PATH/TO/USUAL-HOME" = "deny"
 "/ABSOLUTE/PATH/TO/CODEX-SUB-HOME" = "deny"
 "/ABSOLUTE/PATH/TO/CODEX-SUB-CODEX-HOME" = "deny"
@@ -61,6 +64,8 @@ GOTELEMETRY = "off"
 "/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/output" = "deny"
 "/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED" = "read"
 "/ABSOLUTE/PATH/TO/CODEX-CLI-RELEASE" = "read"
+# macOS の /usr/bin/git は Command Line Tools を呼ぶ中継役のため、読取だけを許可する。
+"/Library/Developer/CommandLineTools" = "read"
 
 [permissions.code-review.network]
 enabled = false
