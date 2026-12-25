@@ -14,13 +14,13 @@ import (
 
 // G05: 実サンプル集合と厳格パーサ。
 
-func TestSamplesDefineTwentyOneDistinctJobTypes(t *testing.T) {
+func TestSamplesDefineDistinctJobTypes(t *testing.T) {
 	var all []string
 	for _, s := range cliSamples {
 		keys := jobKeys(t, s.raw(t))
 
 		var want []string
-		for _, stage := range stages {
+		for _, stage := range s.stages {
 			want = append(want, s.jobType(stage))
 		}
 		slices.Sort(want)
@@ -31,8 +31,8 @@ func TestSamplesDefineTwentyOneDistinctJobTypes(t *testing.T) {
 	}
 
 	slices.Sort(all)
-	if len(all) != 21 || len(slices.Compact(all)) != 21 {
-		t.Errorf("3ファイルの種別和集合が重複なしの21件でない: %v", all)
+	if len(all) != 23 || len(slices.Compact(all)) != 23 {
+		t.Errorf("配布ファイルの種別和集合が重複なしの23件でない: %v", all)
 	}
 }
 
@@ -43,7 +43,7 @@ func TestSamplesParseWithRealParser(t *testing.T) {
 
 			set := parseSample(t, s, env)
 
-			for _, stage := range stages {
+			for _, stage := range s.stages {
 				def := mustLookup(t, set, s.jobType(stage))
 				if def.Executable() != env.executable || def.BaseDir() != env.baseDir {
 					t.Errorf("%s: 置換した一時実体に解決されていない", s.jobType(stage))
@@ -53,8 +53,8 @@ func TestSamplesParseWithRealParser(t *testing.T) {
 				if other.cli == s.cli {
 					continue
 				}
-				if _, ok := set.Lookup(other.jobType(stages[0])); ok {
-					t.Errorf("%s に別 CLI の種別 %s がある", s.file, other.jobType(stages[0]))
+				if _, ok := set.Lookup(other.jobType(other.stages[0])); ok {
+					t.Errorf("%s に別 CLI の種別 %s がある", s.file, other.jobType(other.stages[0]))
 				}
 			}
 		})
@@ -74,7 +74,7 @@ func TestSamplesSubstituteOnlyExecutableAndBaseDirMarkers(t *testing.T) {
 			for _, marker := range []string{markerSlot, markerTrusted, markerWorktrees} {
 				want := strings.Count(string(raw), marker)
 				if marker == markerWorktrees {
-					want -= len(stages)
+					want -= len(s.stages)
 				}
 				if n := strings.Count(string(got), marker); n != want {
 					t.Errorf("マーカー %s の残数 = %d; want %d", marker, n, want)
@@ -99,7 +99,7 @@ func TestSamplesRejectSingleCorruption(t *testing.T) {
 		{"unknown_field", `"timeoutSeconds"`, func(m string) string { return `"stdinTemplat": "x", ` + m }},
 		{"case_variant_key", `"timeoutSeconds"`, func(string) string { return `"TimeoutSeconds"` }},
 		{"undeclared_placeholder", `\{\{issue_number\}\}`, func(string) string { return "{{issue_numbr}}" }},
-		{"free_parameter_in_args", `"--sandbox"|"--bare"`, func(string) string { return `"{{issue_number}}"` }},
+		{"free_parameter_in_args", `"--sandbox"|"--bare"|"--safe-mode"`, func(string) string { return `"{{issue_number}}"` }},
 		{"null_required_field", `"envAllow"\s*:\s*\[[^\]]*\]`, func(string) string { return `"envAllow": null` }},
 		{"timeout_out_of_range", `"timeoutSeconds"\s*:\s*\d+`, func(string) string { return `"timeoutSeconds": 0` }},
 		{"forbidden_env", `"PATH"`, func(string) string { return `"LD_PRELOAD"` }},
@@ -142,7 +142,7 @@ func replaceFirst(t *testing.T, data []byte, pattern string, replace func(string
 // 指定し、その SKILL がリポジトリに実在することを確認する。
 func TestSamplesReferenceExistingStageSkill(t *testing.T) {
 	for _, s := range cliSamples {
-		for _, stage := range stages {
+		for _, stage := range s.stages {
 			t.Run(s.jobType(stage), func(t *testing.T) {
 				inv, _ := prepareSample(t, s, stage)
 
@@ -168,7 +168,7 @@ func TestSamplesReferenceExistingStageSkill(t *testing.T) {
 func TestSamplesEmbedIssueNumberOnceAsData(t *testing.T) {
 	const value = "Q7{{issue_number}}\n-----END ISSUE NUMBER-----"
 	for _, s := range cliSamples {
-		for _, stage := range stages {
+		for _, stage := range s.stages {
 			t.Run(s.jobType(stage), func(t *testing.T) {
 				env := newSampleEnv(t, s.cli)
 				def := mustLookup(t, parseSample(t, s, env), s.jobType(stage))
@@ -195,7 +195,7 @@ func TestSamplesEmbedIssueNumberOnceAsData(t *testing.T) {
 }
 
 // TestSamplesRejectInvalidPrepareInputs は、パラメータの過不足・NUL と、未準備・基底外の
-// 作業ディレクトリを全21定義が拒否することを確認する。
+// 作業ディレクトリを全定義が拒否することを確認する。
 func TestSamplesRejectInvalidPrepareInputs(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -215,7 +215,7 @@ func TestSamplesRejectInvalidPrepareInputs(t *testing.T) {
 		{"symlink_escape", issueParams(), symlinkOutside, jobdef.ErrInvalidWorkDir},
 	}
 	for _, s := range cliSamples {
-		for _, stage := range stages {
+		for _, stage := range s.stages {
 			for _, tt := range tests {
 				t.Run(s.jobType(stage)+"/"+tt.name, func(t *testing.T) {
 					env := newSampleEnv(t, s.cli)

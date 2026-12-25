@@ -10,16 +10,29 @@
 
 Codex と Claude の実測は認証なしの起動時挙動まで、Copilot は Linux モック 7 工程と macOS での実認証 1 工程（`integration-test`）までです。いずれも、全工程を通した実認証推論での有効モデル・推論レベル、契約上の利用可否、課金、クォータ到達時の挙動は導入先の隔離環境で確認します。一次実測ログ: [Codex・Claude](https://github.com/crelua/agent-runner/issues/58#issuecomment-7901970588)、[Copilot](https://github.com/crelua/agent-runner/issues/73#issuecomment-7909470250)、[Copilot の配布定義と管理設定の組合せ](https://github.com/crelua/agent-runner/pull/81#issuecomment-7933548928)、[Copilot の macOS 実認証・Seatbelt 確認](https://github.com/crelua/agent-runner/issues/85#issuecomment-7936422575)
 
-既定は計画レビュー・コードレビューで Claude、残りの工程で Codex です。各工程は `<工程>@codex`、`<工程>@claude`、`<工程>@copilot` を明示指定できます。旧ラベル `agent:<cli>-<工程>` の selector は Codex と Claude だけが保持し、Copilot にはありません。共有する投入枠は全定義・全入口を通じて高々1件です。
+既定は計画レビュー・コードレビューで Claude、残りの工程で Codex です。各工程は `<工程>@codex`、`<工程>@claude`、`<工程>@copilot` を明示指定できます。実装とコードレビューでは、サブスクリプション／専用ログインで動かす次の 4 つの selector も明示指定できます（詳細は [運用ガイド §4.11](../../docs/usage.md#411-サブスクリプション専用ログイン定義claude-subcodex-subの導入と自己確認)）。
 
-`codex.json`、`claude.json`、`copilot.json` は agent 別の生成物です。リポジトリルートで編集元から再生成し、バイト一致を確認します。
+- `implementation@claude-sub` / `code-review@claude-sub`（[下記](#サブスクリプション用の-claude-code-定義claude-sub)）
+- `implementation@codex-sub` / `code-review@codex-sub`（[下記](#codex-の専用-chatgpt-ログインを使う定義)）
+
+旧ラベル `agent:<cli>-<工程>` の selector は Codex と Claude だけが保持し、Copilot、`claude-sub`、`codex-sub` にはありません。共有する投入枠は全定義・全入口を通じて高々1件です。
+
+`codex.json`、`claude.json`、`copilot.json`、`claude-sub.json`、`codex-sub.json` は agent 別の生成物です。リポジトリルートで編集元から再生成し、バイト一致を確認します。
 
 ```sh
-for agent in codex claude copilot; do
+for agent in codex claude copilot claude-sub codex-sub; do
   go run ./tools/profilegen/cmd/profilegen generate -config examples/jobs/profiles.json -agent "$agent" > "examples/jobs/$agent.json"
   go run ./tools/profilegen/cmd/profilegen check -config examples/jobs/profiles.json -agent "$agent" -file "examples/jobs/$agent.json"
 done
 ```
+
+## Codex の専用 ChatGPT ログインを使う定義
+
+`implementation@codex-sub` と `code-review@codex-sub` は、専用環境で手動起動する macOS の `serve` 用です。導入を上から順に進める場合は [運用ガイド §4.11](../../docs/usage.md#411-サブスクリプション専用ログイン定義claude-subcodex-subの導入と自己確認) を参照し、あわせて [管理設定例](codex-sub-settings/README.md) の導入前提と [結果 v1 の受領契約](result-v1/README.md) を確認してください。
+
+- CLI 実体の絶対パス（`/ABSOLUTE/PATH/TO/codex-sub`）を指定し、専用の `HOME` と `CODEX_HOME` で新しく ChatGPT ログインを行います（普段の認証ファイルはコピーしません）。
+- 起動時にジョブログへ `request_permissions is deprecated` の警告が表示される場合がありますが、機能は無効化されており動作に影響しません。
+- 制限の確認では、利用枠を使わない項目（`profilegen check`、無認証・模擬環境の負例、hook/MCP 抑止）とモデル実行が必要な項目を分け、利用枠を使う確認は `claude-sub` と合わせて合計 3 件（Codex 1 件・Claude 2 件）を上限とします。確認用コマンド自体が起動しなかった場合を遮断の成功と数えません。
 
 ## 出力の伏せ字（`envRedact`）
 
@@ -27,9 +40,40 @@ done
 
 - **Claude Code（7 定義）**: `envRedact` に `ANTHROPIC_API_KEY` を指定しています。
 - **GitHub Copilot CLI（7 定義）**: `envRedact` に `COPILOT_GITHUB_TOKEN` を指定しています（`--secret-env-vars=COPILOT_GITHUB_TOKEN` はそのまま維持しています）。
-- **Codex CLI（7 定義）**: `envAllow` で秘密情報を渡していないため、`envRedact` は指定していません。
+- **サブスクリプション用の Claude Code（2 定義）**: `envRedact` に `CLAUDE_CODE_OAUTH_TOKEN` を指定しています。伏せ字はジョブログだけに働き、結果ファイルには及びません。
+- **Codex CLI（既存 7 定義、専用 2 定義）**: `envAllow` で秘密情報を渡していないため、`envRedact` は指定していません。
 
 伏せ字は保険であり、形が変わった値や途中で切れた値はログに残り得るため、ジョブログを外部へ出さない運用は引き続き維持します。
+
+## サブスクリプション用の Claude Code 定義（`claude-sub`）
+
+`claude-sub-implementation` と `claude-sub-code-review` は、API キーの代わりに `CLAUDE_CODE_OAUTH_TOKEN` を使い、[結果 v1](result-v1/README.md) を固定ファイルへ出します。モデルは両工程とも `claude-opus-5-6` です。対象は macOS で手動起動した `serve` に限ります。Linux では同じ読取制限の成立を確認していないため、未対応です。導入先での制限の実効性は未確認のため、確認できるまで有効にしません。使わない場合は、2 工程の `allow` の `claude-sub` と `profiles.claude-sub`・`agents.claude-sub` を正本から取り除きます。順を追った導入と自己確認の手順は [運用ガイド §4.11](../../docs/usage.md#411-サブスクリプション専用ログイン定義claude-subcodex-subの導入と自己確認) を参照してください。
+
+`serve` は [ラッパー `claude-sub-exec.sh`](claude-sub/claude-sub-exec.sh) を直接起動します。ラッパーはトークンと配置を確かめ、stdout だけを結果ファイルへ向けて `exec` で Claude Code に置き換わります。正本とラッパーの両方で、次のマーカーを同じ絶対実パスに置き換えます。
+
+| マーカー | 置換先と準備 |
+| --- | --- |
+| `/ABSOLUTE/PATH/TO/claude-sub-exec` | 管理者が保護した場所に置いたラッパー。`/ABSOLUTE/PATH/TO/claude` より先に置換する |
+| `/ABSOLUTE/PATH/TO/claude` | Claude Code の実行ファイル（ラッパー内） |
+| `/ABSOLUTE/PATH/TO/AGENT-RUNNER-CLAUDE-SUB-HOME` | この定義専用の HOME（ラッパー内）。空の `.claude/` を用意し、ログインしない。API キー用の定義や普段の HOME と共有しない |
+| `/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT` | 投入枠。`assignment/` に加え、予約ごとに空の実ディレクトリ `output/`（結果）と `cli-tmp/`（CLI 自身の一時領域）を用意する。実装では空の `tmp/` も用意する |
+| `/ABSOLUTE/PATH/TO/USER-HOME` | 利用者の普段の HOME（読書き拒否）。専用 HOME 下では `~` が専用 HOME を指すため省略不可（未指定時は普段のホームとキーチェーンを読み取れた実測あり） |
+| `/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME` | `serve` のトークン・DB・ログを置く管理ディレクトリ（読書き拒否） |
+| `/ABSOLUTE/PATH/TO/GIT-COMMON-DIR` | 割当 Worktree の共通 Git ディレクトリ（読取のみ）。`git rev-parse --git-common-dir` の実パス |
+
+`WORKTREES` と `AGENT-RUNNER-TRUSTED` は既存の定義と同じです。`WORKTREES` はラッパー内の `worktrees` にも同じ実パスを入れます。定義の `--settings` にある `@AGENT-RUNNER-ASSIGNED-WORKTREE@` は導入時に置換しません。ラッパーが起動のたびに、作業ディレクトリが `WORKTREES` 直下の `issue-<先頭ゼロなしの正の整数>`（リンクでない実ディレクトリ）であることを確かめ、その実パスをこの 1 か所に入れます（Bash から読めるのは割当 Worktree だけで、他の Worktree は読めません）。合わない場合や差込位置が 1 か所でない場合は、CLI を起動せずに失敗します。拒否規則は許可より優先されるため、Worktree、投入枠、共通 Git ディレクトリ、CLI と開発ツールは、普段の HOME、`serve` の管理ディレクトリ、`/tmp`、`/var/tmp` の外に置きます。共通 Git ディレクトリは Worktree 群の外に置きます。
+
+失敗時は判定を受領せず、次の診断で認証の問題を識別します。
+
+| 状態 | 終端 | 診断の場所 |
+| --- | --- | --- |
+| トークンが未設定・空、または専用 HOME に保存済みログインがある | `failed`・`nonzero_exit` | ジョブログの `claude-sub launch: authentication: ...`。CLI は起動しない |
+| トークンが拒否された | `failed`・`nonzero_exit` | 結果ファイルの `is_error=true` と `api_error_status=401`。`subtype` は `success` になり得る |
+| 配置の不備（作業ディレクトリが割当 Worktree でない場合、差込位置が 1 か所でない場合を含む） | `failed`・`nonzero_exit` | ジョブログの `claude-sub launch: ...` |
+
+`/tmp` への書込を拒否しているため、ジョブ内の Bash は成功しても終了コード 1 と作業ディレクトリ追跡ファイル（`/tmp/claude-<UID>/cwd-*`）の書込拒否の表示を返します。固定指示は、この表示だけで必要な出力がそろう場合に限り成功とみなします。lint は `golangci-lint run --allow-parallel-runners ./...` を使います。
+
+結果ファイルがない場合や、これらに当てはまらない失敗では、認証が原因と断定しません。結果ファイルは生成内容を含むため、そのまま共有しません。
 
 ## GitHub Copilot CLI の導入前提
 

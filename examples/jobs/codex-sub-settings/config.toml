@@ -1,0 +1,81 @@
+# 専用 CODEX_HOME 用。導入先で全マーカーを実パスと照合して展開する。
+default_permissions = "code-review"
+forced_login_method = "chatgpt"
+cli_auth_credentials_store = "file"
+approval_policy = "never"
+allow_login_shell = false
+web_search = "disabled"
+check_for_update_on_startup = false
+project_doc_max_bytes = 0
+
+[features]
+hooks = false
+plugins = false
+apps = false
+memories = false
+exec_permission_approvals = false
+
+[mcp_servers]
+
+[projects."/ABSOLUTE/PATH/TO/ASSIGNED-WORKTREE"]
+trust_level = "untrusted"
+
+[shell_environment_policy]
+inherit = "none"
+
+[shell_environment_policy.set]
+PATH = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED/bin:/usr/bin:/bin"
+GIT_CONFIG_NOSYSTEM = "1"
+GIT_CONFIG_GLOBAL = "/dev/null"
+GIT_OPTIONAL_LOCKS = "0"
+TMPDIR = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/tmp"
+TMP = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/tmp"
+TEMP = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/tmp"
+GOTMPDIR = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/tmp"
+GOCACHE = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/tmp/go-build"
+GOLANGCI_LINT_CACHE = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/tmp/golangci-lint"
+XDG_CACHE_HOME = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/tmp/cache"
+GOMODCACHE = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED/go-mod"
+GOENV = "off"
+GOPROXY = "off"
+GOTOOLCHAIN = "local"
+GOFLAGS = "-mod=readonly"
+GOTELEMETRY = "off"
+
+[permissions.code-review.filesystem]
+":root" = "deny"
+":minimal" = "read"
+":slash_tmp" = "deny"
+# Codex CLI 0.174.0 では、この2行がないと両権限で /var/tmp（実体は /private/var/tmp）に書き込めた。リンクと実体の両方を拒否する。
+"/var/tmp" = "deny"
+"/private/var/tmp" = "deny"
+"/ABSOLUTE/PATH/TO/USUAL-HOME" = "deny"
+"/ABSOLUTE/PATH/TO/CODEX-SUB-HOME" = "deny"
+"/ABSOLUTE/PATH/TO/CODEX-SUB-CODEX-HOME" = "deny"
+"/ABSOLUTE/PATH/TO/RUNNER-STATE" = "deny"
+"/ABSOLUTE/PATH/TO/RESULT-ARCHIVE" = "deny"
+"/ABSOLUTE/PATH/TO/ASSIGNED-WORKTREE" = "read"
+"/ABSOLUTE/PATH/TO/ASSIGNED-GITDIR" = "read"
+"/ABSOLUTE/PATH/TO/GIT-COMMON/refs" = "read"
+"/ABSOLUTE/PATH/TO/GIT-COMMON/objects" = "read"
+"/ABSOLUTE/PATH/TO/GIT-COMMON/packed-refs" = "read"
+"/ABSOLUTE/PATH/TO/GIT-COMMON/config" = "read"
+"/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/assignment" = "read"
+"/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/output" = "deny"
+"/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED" = "read"
+"/ABSOLUTE/PATH/TO/CODEX-CLI-RELEASE" = "read"
+# macOS の /usr/bin/git は Command Line Tools を呼ぶ中継役のため、読取だけを許可する。
+"/Library/Developer/CommandLineTools" = "read"
+
+[permissions.code-review.network]
+enabled = false
+
+[permissions.implementation]
+extends = "code-review"
+
+[permissions.implementation.filesystem]
+"/ABSOLUTE/PATH/TO/ASSIGNED-WORKTREE/EDIT-SCOPE" = "write"
+"/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/tmp" = "write"
+
+[permissions.implementation.network]
+enabled = false
