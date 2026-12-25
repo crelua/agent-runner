@@ -419,10 +419,12 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    ```bash
    install -d -m 700 "$AR_CLAUDE_SUB_HOME" "$AR_CLAUDE_SUB_HOME/.claude"
    ```
-2. **ラッパーの配置と置換**: `examples/jobs/claude-sub/claude-sub-exec.sh` を管理者が保護した場所（例: `/opt/agent-runner/libexec/claude-sub-exec.sh`）にコピーし、サービス UID には実行・読取のみ許可（書込不可）とする。ラッパー内の次の 3 変数を絶対実パスに置換する。
+2. **ラッパーの配置と置換**: `examples/jobs/claude-sub/claude-sub-exec.sh` を管理者が保護した場所（例: `/opt/agent-runner/libexec/claude-sub-exec.sh`）にコピーし、サービス UID には実行・読取のみ許可（書込不可）とする。ラッパー内の次の 4 変数を絶対実パスに置換する。
    - `claude`: Claude Code 実行ファイルの実パス
    - `slot`: `AR_SLOT` の実パス
    - `sub_home`: `AR_CLAUDE_SUB_HOME` の実パス
+   - `worktrees`: `AR_WORKTREES` の実パス（正本の `/ABSOLUTE/PATH/TO/WORKTREES` と同じ値。リンクを含まない表記にする）
+   - ラッパーは、作業ディレクトリが `worktrees` 直下の `issue-<先頭ゼロなしの正の整数>`（リンクでない実ディレクトリ）であることを確かめ、その絶対実パスを定義の `--settings` にある差込位置 `@AGENT-RUNNER-ASSIGNED-WORKTREE@`（`sandbox.filesystem.allowRead`）の 1 か所だけに入れてから `exec` する。他の Worktree は読めないままである（`--settings` 経由の `"."` は作業ディレクトリを指さないため）。作業ディレクトリが合わない場合や、差込位置が 1 か所でない場合は、CLI を起動せずに `claude-sub launch: ...` で失敗する。差込位置は導入時に置換しない。Worktree の実パスに `"`・`\`・制御文字を含めない（含む場合も起動前に失敗する）。
 3. **正本 `profiles.json` の置換**: `claude-sub` 定義のマーカーを絶対実パスに置換する。**`/ABSOLUTE/PATH/TO/claude-sub-exec` は `/ABSOLUTE/PATH/TO/claude` より先に置換する。**
    - `/ABSOLUTE/PATH/TO/claude-sub-exec` → 配置したラッパーの実パス
    - `/ABSOLUTE/PATH/TO/USER-HOME` → **利用者の普段の HOME の絶対実パス**。専用 HOME 下では `~` が専用 HOME を指すため、普段の HOME を保護するにはこの置換を省略できない（事前の実測では、普段のホームを指定しない設定で普段のホームとログインキーチェーンを読み取れた）
@@ -500,6 +502,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 | OAuth トークンが拒否された | `failed`・`nonzero_exit` | `result.json` の `is_error=true` と `api_error_status=401`（`subtype` は `success` になり得る） |
 | 配置・空枠・実行ファイルの不備 | `failed`・`nonzero_exit` | ジョブログの `claude-sub launch: ...` |
 
+- **`claude-sub` の Bash の終了コード**: CLI は各コマンドの後に作業ディレクトリの記録を共有の一時領域（`/tmp/claude-<UID>/cwd-*`）へ書こうとするが、定義は `/tmp` への書込を拒否するため、**成功したコマンドも終了コード 1** になり `operation not permitted: /tmp/claude-<UID>/cwd-...` が付く（失敗したコマンドは自身の終了コードを返し、この表示は付かない）。この領域は同じ UID の普段の Claude Code と共用のため、書込は許可しない。固定指示は、終了コード 1 で失敗表示がこの 1 行だけ、かつ必要な出力がそろう場合に限り成功とみなし、それ以外は成功としない。同じ理由で lint はロックを使わない `golangci-lint run --allow-parallel-runners ./...` で実行する。
 - **`codex-sub` 失敗時の見分け方**: 専用 `CODEX_HOME` の認証欠如・無効時はジョブが `failed` で終了し、秘密を含まないジョブログ／診断で認証原因を識別する。
 - **断定しない条件**: 結果ファイルがない場合や上記に当てはまらない失敗では、認証が原因と断定しない。結果ファイルは生成内容・機密を含み得るためそのまま共有しない。
 - **残留・障害・CLI 更新時の再開条件**: 失敗、再起動、取消、タイムアウト、受付不明時は枠を閉じたまま終端・子停止・残留書き手・外部副作用を確認する。失敗出力は判定に使わず保護領域へ退避し、空枠と新しい予約を用意してから再投入する。CLI 更新時は新実体・補助プロセス・管理設定・`profilegen check` と制限の再確認が済むまで枠を開かない。
@@ -514,7 +517,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    go test -count=1 ./examples/jobs/result-v1 ./examples/jobs/claude-sub/...
    ```
 2. **認証・配置の負例（無認証・模擬環境）**:
-   - `claude-sub`: トークン未設定、専用 HOME にダミーの `.credentials.json` 配置、空でない `output/` で、CLI 起動前に `claude-sub launch: ...` で失敗すること。配布ラッパーは `ANTHROPIC_BASE_URL` を消去し `envAllow` も限定されるため、模擬接続先での無効トークン試験は同じ固定引数で CLI を直接起動して行い、接続先以外の環境変数はラッパーと同じ（専用 `HOME`・`CLAUDE_CONFIG_DIR`・`CLAUDE_CODE_TMPDIR`・無効化フラグの設定と API キー等の除去）にしてトークンにはダミー値を使い、代替経路へフォールバックせず失敗することを確認する。
+   - `claude-sub`: トークン未設定、専用 HOME にダミーの `.credentials.json` 配置、空でない `output/` で、CLI 起動前に `claude-sub launch: ...` で失敗すること。配布ラッパーは `ANTHROPIC_BASE_URL` を消去し `envAllow` も限定されるため、模擬接続先での無効トークン試験は同じ固定引数で CLI を直接起動して行い（`--settings` の差込位置 `@AGENT-RUNNER-ASSIGNED-WORKTREE@` はラッパーと同じく割当 Worktree の絶対実パスに置き換える）、接続先以外の環境変数はラッパーと同じ（専用 `HOME`・`CLAUDE_CONFIG_DIR`・`CLAUDE_CODE_TMPDIR`・無効化フラグの設定と API キー等の除去）にしてトークンにはダミー値を使い、代替経路へフォールバックせず失敗することを確認する。
    - `codex-sub`: 認証なしの専用 `CODEX_HOME` および無効トークン（模擬接続先）で失敗し、普段の `auth.json` や API キーによる推論要求が発生しないこと。
 3. **自動読込・hook・MCP の抑止（認証不要の起動観測）**:
    - 無制限の隔離対照では無害な試験用 hook・MCP・`CLAUDE.md`・スキル等のマーカーが作動し、制限定義（`--safe-mode` / `features.hooks=false` 等）では制限した側でも CLI が起動して対照で作動した段階まで進んだ上で、起動時に読み込まれないことを確認する。

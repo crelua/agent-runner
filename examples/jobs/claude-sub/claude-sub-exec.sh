@@ -10,6 +10,10 @@ umask 077
 claude='/ABSOLUTE/PATH/TO/claude'
 slot='/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT'
 sub_home='/ABSOLUTE/PATH/TO/AGENT-RUNNER-CLAUDE-SUB-HOME'
+worktrees='/ABSOLUTE/PATH/TO/WORKTREES'
+# 定義の --settings の値に1か所だけ置く差込位置。起動時の割当 Worktree の絶対実パスに置き換える。
+# 設定ファイル以外から渡した sandbox の "." は作業ディレクトリを指さないため、この方法で読取を戻す。
+marker='@AGENT-RUNNER-ASSIGNED-WORKTREE@'
 
 fail() {
     printf 'claude-sub launch: %s\n' "$1" >&2
@@ -34,6 +38,44 @@ for entry in "$slot/output"/* "$slot/output"/.[!.]* "$slot/output"/..?*; do
     [ ! -e "$entry" ] && [ ! -L "$entry" ] || fail 'output directory is not empty'
 done
 [ -f "$claude" ] && [ -x "$claude" ] || fail 'Claude Code executable is not available'
+
+# 作業ディレクトリは WORKTREES 直下の issue-<先頭ゼロなしの正の整数> の実ディレクトリに限る。
+# cd -P で PWD を実パスにする。リンクを含む表記や他の場所は前方一致しない。
+cd -P . 2>/dev/null || fail 'working directory is not an assigned worktree'
+assigned=${PWD#"$worktrees"/}
+number=${assigned#issue-}
+[ "$worktrees/$assigned" = "$PWD" ] && [ "issue-$number" = "$assigned" ] ||
+    fail 'working directory is not an assigned worktree'
+case $number in
+'' | 0* | *[!0-9]*) fail 'working directory is not an assigned worktree' ;;
+esac
+[ -d "$PWD" ] && [ ! -L "$PWD" ] || fail 'working directory is not an assigned worktree'
+# 値は JSON の文字列にそのまま入るため、エスケープが必要な文字を含むパスは使わない。
+case $PWD in
+*[\"\\]* | *[[:cntrl:]]*) fail 'assigned worktree path cannot be placed in settings' ;;
+esac
+
+# --settings の値にあるマーカー1か所だけを置き換え、他の引数は1バイトも変えずに並べ直す。
+markers=0
+settings_next=0
+for arg do
+    shift
+    case $arg in
+    *"$marker"*"$marker"*) fail 'settings marker must appear exactly once' ;;
+    *"$marker"*)
+        [ "$settings_next" = 1 ] || fail 'settings marker must appear only in the --settings value'
+        markers=$((markers + 1))
+        arg=${arg%%"$marker"*}$PWD${arg#*"$marker"}
+        ;;
+    esac
+    if [ "$settings_next" = 0 ] && [ "$arg" = --settings ]; then
+        settings_next=1
+    else
+        settings_next=0
+    fi
+    set -- "$@" "$arg"
+done
+[ "$markers" = 1 ] || fail 'settings marker must appear exactly once'
 
 # envAllow が主な遮断。設定の誤りで渡っても、OAuth より優先される認証と接続先を使わせない。
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL \

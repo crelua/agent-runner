@@ -14,10 +14,12 @@ import (
 // G02: サブスクリプション用 Claude 定義の固定引数・環境・固定指示。期待値は計画 D01〜D03・D05 から独立に組み立てる。
 
 const (
-	markerUserHome     = "/ABSOLUTE/PATH/TO/USER-HOME"
-	markerRunnerHome   = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME"
-	markerGitCommonDir = "/ABSOLUTE/PATH/TO/GIT-COMMON-DIR"
-	claudeSubOutput    = markerSlot + "/output"
+	// markerAssignedWorktree はラッパーが起動時の割当 Worktree の実パスに置き換える差込位置（配置後も残る）。
+	markerAssignedWorktree = "@AGENT-RUNNER-ASSIGNED-WORKTREE@"
+	markerUserHome         = "/ABSOLUTE/PATH/TO/USER-HOME"
+	markerRunnerHome       = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME"
+	markerGitCommonDir     = "/ABSOLUTE/PATH/TO/GIT-COMMON-DIR"
+	claudeSubOutput        = markerSlot + "/output"
 )
 
 func TestClaudeSubSamplesPrepareFixedInvocation(t *testing.T) {
@@ -41,9 +43,30 @@ func TestClaudeSubSamplesPrepareFixedInvocation(t *testing.T) {
 }
 
 func TestClaudeSubSamplesFixArguments(t *testing.T) {
+	// 固定指示が求める読取用コマンドを明示する。CLAUDE_CODE_SUBPROCESS_ENV_SCRUB で権限モードが
+	// default に変わり、読取専用の自動判定だけには頼れないため（REQ-0011-IT07）。
+	readOnly := []string{
+		"Bash(git rev-parse HEAD)", "Bash(git status)", "Bash(git status *)", "Bash(git log *)",
+		"Bash(git show *)", "Bash(git diff *)", "Bash(grep *)", "Bash(cat *)", "Bash(ls)", "Bash(ls *)",
+	}
 	capability := map[string][]string{
-		"implementation": claudeStages[slices.Index(stages, "implementation")].argv,
-		"code-review":    claudeReadOnlyArgv(),
+		"implementation": slices.Concat([]string{
+			claudeAssignment, claudeTmp,
+			"--tools", "Read,Edit,Bash",
+			"--allowedTools",
+			"Edit(/**)",
+			"Edit(/" + claudeTmp + "/**)",
+			readOnly[0], "Bash(git branch --show-current)",
+		}, readOnly[1:], []string{
+			"Bash(go list ./...)",
+			"Bash(go build ./...)",
+			"Bash(CGO_ENABLED=0 go build ./...)",
+			"Bash(go test -race ./...)",
+			"Bash(golangci-lint config verify)",
+			// 共有の一時領域の書込拒否でロックを作れないため、並行実行の確認を省く（REQ-0011-IT08）。
+			"Bash(golangci-lint run --allow-parallel-runners ./...)",
+		}),
+		"code-review": slices.Concat(claudeReadOnlyArgv(), []string{"--allowedTools"}, readOnly),
 	}
 	for _, stage := range claudeSubSample.stages {
 		t.Run(stage, func(t *testing.T) {
@@ -120,8 +143,9 @@ func claudeSubSettings(stage string) map[string]any {
 		env = claudeReadOnlySettings()["env"]
 	}
 	sandbox := claudeSandbox(denyWrite, denyRead)
-	// Worktree 群を塞いだうえで、起動時の作業ディレクトリだけを読めるように戻す。
-	sandbox["filesystem"].(map[string]any)["allowRead"] = []any{"."}
+	// Worktree 群を塞いだうえで、起動時の割当 Worktree だけを読めるように戻す。設定ファイル以外から
+	// 渡した "." は作業ディレクトリを指さないため、ラッパーが実パスを差し込む（REQ-0011-IT10）。
+	sandbox["filesystem"].(map[string]any)["allowRead"] = []any{markerAssignedWorktree}
 	return map[string]any{
 		"env": env,
 		"permissions": map[string]any{"deny": []any{
@@ -146,6 +170,12 @@ func TestClaudeSubSamplesStdinStatesResultContract(t *testing.T) {
 		"空文字列や空白だけにしません。",
 		"`caller` の検証は必ず全件を含めます。",
 		"`runId` は割当の `reservationId`",
+		// 追跡ファイルへの書込拒否による終了コード 1 は、条件を満たす場合に限り成功とみなす（REQ-0011-IT08）。
+		"`operation not permitted: /tmp/claude-<数字>/cwd-<英数字>`",
+		"失敗を示す表示がこの追跡ファイルへの書込拒否の 1 行だけであり、必要な出力がそろっていることを確認できた場合に限り",
+		"それ以外の非ゼロ終了、ほかの失敗表示がある場合、成功か失敗か判別できない場合は、成功として扱いません。",
+		"`git rev-parse HEAD`・",
+		"`cd`・`git -C`・`git --no-pager` などの前置きや `$?` などの展開を付けません",
 	}
 	review := []string{
 		"`REVISE` には `blocking` が 1 件以上必要です。",
@@ -156,11 +186,13 @@ func TestClaudeSubSamplesStdinStatesResultContract(t *testing.T) {
 		"レビューでは両方とも空文字列にします。",
 	}
 	implementation := []string{
+		"`git branch --show-current`",
+		"`golangci-lint run --allow-parallel-runners ./...`",
 		"実装では常に `[]` です。",
 		"`changeSummary` に変更しなかった理由を書き、`commitMessage` は空文字列にします。",
 	}
 	// 旧定義の報告形式を持ち込むと、登録待ちが ESCALATE と混同される。
-	legacy := []string{"登録待ち", "工程 PASS を宣言しません", "未実施・呼出元へ"}
+	legacy := []string{"登録待ち", "工程 PASS を宣言しません", "未実施・呼出元へ", "CLI が読取専用と判定するコマンド", "`golangci-lint run ./...`"}
 
 	for _, stage := range claudeSubSample.stages {
 		t.Run(stage, func(t *testing.T) {

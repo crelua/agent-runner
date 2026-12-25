@@ -61,7 +61,7 @@ done
 | `/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME` | `serve` のトークン・DB・ログを置く管理ディレクトリ（読書き拒否） |
 | `/ABSOLUTE/PATH/TO/GIT-COMMON-DIR` | 割当 Worktree の共通 Git ディレクトリ（読取のみ）。`git rev-parse --git-common-dir` の実パス |
 
-`WORKTREES` と `AGENT-RUNNER-TRUSTED` は既存の定義と同じです。拒否規則は許可より優先されるため、Worktree、投入枠、共通 Git ディレクトリ、CLI と開発ツールは、普段の HOME、`serve` の管理ディレクトリ、`/tmp`、`/var/tmp` の外に置きます。共通 Git ディレクトリは Worktree 群の外に置きます。
+`WORKTREES` と `AGENT-RUNNER-TRUSTED` は既存の定義と同じです。`WORKTREES` はラッパー内の `worktrees` にも同じ実パスを入れます。定義の `--settings` にある `@AGENT-RUNNER-ASSIGNED-WORKTREE@` は導入時に置換しません。ラッパーが起動のたびに、作業ディレクトリが `WORKTREES` 直下の `issue-<先頭ゼロなしの正の整数>`（リンクでない実ディレクトリ）であることを確かめ、その実パスをこの 1 か所に入れます（Bash から読めるのは割当 Worktree だけで、他の Worktree は読めません）。合わない場合や差込位置が 1 か所でない場合は、CLI を起動せずに失敗します。拒否規則は許可より優先されるため、Worktree、投入枠、共通 Git ディレクトリ、CLI と開発ツールは、普段の HOME、`serve` の管理ディレクトリ、`/tmp`、`/var/tmp` の外に置きます。共通 Git ディレクトリは Worktree 群の外に置きます。
 
 失敗時は判定を受領せず、次の診断で認証の問題を識別します。
 
@@ -69,7 +69,9 @@ done
 | --- | --- | --- |
 | トークンが未設定・空、または専用 HOME に保存済みログインがある | `failed`・`nonzero_exit` | ジョブログの `claude-sub launch: authentication: ...`。CLI は起動しない |
 | トークンが拒否された | `failed`・`nonzero_exit` | 結果ファイルの `is_error=true` と `api_error_status=401`。`subtype` は `success` になり得る |
-| 配置の不備 | `failed`・`nonzero_exit` | ジョブログの `claude-sub launch: ...` |
+| 配置の不備（作業ディレクトリが割当 Worktree でない場合、差込位置が 1 か所でない場合を含む） | `failed`・`nonzero_exit` | ジョブログの `claude-sub launch: ...` |
+
+`/tmp` への書込を拒否しているため、ジョブ内の Bash は成功しても終了コード 1 と作業ディレクトリ追跡ファイル（`/tmp/claude-<UID>/cwd-*`）の書込拒否の表示を返します。固定指示は、この表示だけで必要な出力がそろう場合に限り成功とみなします。lint は `golangci-lint run --allow-parallel-runners ./...` を使います。
 
 結果ファイルがない場合や、これらに当てはまらない失敗では、認証が原因と断定しません。結果ファイルは生成内容を含むため、そのまま共有しません。
 
