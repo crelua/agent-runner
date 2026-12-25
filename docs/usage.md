@@ -394,8 +394,10 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 | `code-review@codex-sub` | `codex-sub-code-review` | Codex CLI `0.174.0`（専用 ChatGPT ログイン） | `gpt-6.2-sol` / `high` |
 
 **前提と制約**:
+- **事前準備**: [§2](#2-ビルド)（バイナリ `agent-runner` のビルド）、[§3](#3-配置の全体像とトークンの生成)（配置先の準備と `serve` 用トークン `$AR_HOME/private/token` の生成）、[§5.2](#52-起動)（起動ラッパー `agent-runner-serve.sh` の配置と置換）が完了していること。
 - 対象は **macOS で手動フォアグラウンド起動する `serve`** に限る。Linux での同等の読取分離は未確認、LaunchAgent（`launchd`）は非対応である。
 - 導入先で制限の実効性（[§12](#12-導入先で確認する事項未検証事項) の G05・G06）を確認できるまで本番運用へ有効にしない。
+- 使わない CLI の定義は [§4.2](#42-導入先の正本を準備する) に従って正本 `profiles.json` から取り除く（残すと未置換マーカーにより手順 3-1 で拒否される）。
 - 本書やリポジトリ内の設定例・報告に、個人の実パス、トークン値、非公開の設定値を記載しない。以下の手順中のプレースホルダー（`/ABSOLUTE/PATH/TO/...` や変数名）を導入先の実パスへ置き換えて使う。
 
 #### 手順 1: 共通の受け皿を用意する（投入枠・信頼領域・Worktree）
@@ -427,7 +429,10 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    - `/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME` → `AR_HOME` の実パス（読書き拒否）
    - `/ABSOLUTE/PATH/TO/GIT-COMMON-DIR` → 手順 1 で確認した Git 共通ディレクトリの実パス
    - `/ABSOLUTE/PATH/TO/WORKTREES`・`/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT`・`/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED` → それぞれの実パス
-4. **OAuth トークンの保護格納**: `CLAUDE_CODE_OAUTH_TOKEN` を所有者 `0600` の保護ファイルに保存する（API キーや他トークン・有料超過・helper は使わない）。
+4. **OAuth トークンの取得と保護格納**: `claude setup-token` で長期 OAuth トークンを取得し、`$AR_HOME/private/claude-oauth-token`（サービス UID 所有・モード `0600`、親ディレクトリ `$AR_HOME/private` は `0700`）へ**改行で終わる 1 行**として保存する（API キーや他トークン・有料超過・helper は使わない）。値を画面の記録・シェル履歴・コマンド引数に残さないよう、標準入力から書き込む（`cat` の後にトークン 1 行と改行を入力して Ctrl-D で終了する）。
+   ```bash
+   umask 077 && cat > "$AR_HOME/private/claude-oauth-token.new" && mv "$AR_HOME/private/claude-oauth-token.new" "$AR_HOME/private/claude-oauth-token"
+   ```
 
 #### 手順 2B: `codex-sub`（Codex 専用 ChatGPT ログイン）を準備する
 
@@ -446,13 +451,14 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    - `ASSIGNED-WORKTREE`・`EDIT-SCOPE`・`ASSIGNED-GITDIR`・`GIT-COMMON`（割当対象と Git 管理領域）
    - `USUAL-HOME`・`CODEX-SUB-HOME`・`CODEX-SUB-CODEX-HOME`・`RUNNER-STATE`・`RESULT-ARCHIVE`（読書き拒否する保護領域。2 つの専用ホームには `serve` の環境と同じ実パスを指定する）
    - `AGENT-RUNNER-SLOT`・`AGENT-RUNNER-TRUSTED`・`CODEX-CLI-RELEASE`（投入枠・信頼領域・CLI 実体/補助プロセスの管理パス）
-5. **正本 `profiles.json` の置換**: `codex-sub` 定義の `/ABSOLUTE/PATH/TO/codex-sub`（CLI 実体の絶対パス）、`WORKTREES`、`AGENT-RUNNER-SLOT`、`AGENT-RUNNER-TRUSTED` を実パスに置換する。
+5. **正本 `profiles.json` の置換**: `codex-sub` 定義の `/ABSOLUTE/PATH/TO/codex-sub`（CLI 実体の絶対パス。**`/ABSOLUTE/PATH/TO/codex` より先に置換する**）、`WORKTREES`、`AGENT-RUNNER-SLOT`、`AGENT-RUNNER-TRUSTED` を実パスに置換する。
    - **補足（非推奨キーの警告）**: 起動時にジョブログへ `request_permissions is deprecated` という警告が表示される場合があるが、該当機能は無効化されており、動作に影響しない。
 
-#### 手順 3: 定義の生成・照合と `serve` の起動
+#### 手順 3: 定義の生成・照合・配備と `serve` の起動
 
-1. **生成と照合**: [§4.3](#43-非稼働の場所で生成照合する) のコマンドで `jobs.json` と `routes.tsv` を生成・照合し、候補ディレクトリとラッパー・`config.toml` に未置換マーカーが残っていないこと（`grep -n '/ABSOLUTE/PATH/TO/'` が終了コード `1`）を確認する。
-2. **フォアグラウンドで `serve` を起動**: 既存の Codex 定義と切り替える場合は、単一の手動 `serve` を停止してから、対象に合わせた環境と設定で起動し直す。
+1. **生成と照合**: [§4.3](#43-非稼働の場所で生成照合する) のコマンドで `jobs.json` と `routes.tsv` を生成・照合し、候補ディレクトリ・ラッパー・`config.toml` に未置換マーカーが残っていないこと（`grep -rn '/ABSOLUTE/PATH/TO/'` が終了コード `1`）を確認する。
+2. **定義の配備**: [§11.1](#111-設定の更新と-req-0003-からの移行) に従って、候補の `jobs.json` を `$AR_PREFIX/etc/jobs.json`（Actions を使う場合は同じ候補の `routes.tsv` を `/opt/agent-runner/etc/routes.tsv`）へ配備し、親ディレクトリを含む書込分離を確認する。
+3. **フォアグラウンドで `serve` を起動**: 既存の Codex 定義と切り替える場合は、単一の手動 `serve` を停止してから、対象に合わせた環境と設定で起動し直す。
    - `claude-sub` を使う場合: 保護ファイルから `CLAUDE_CODE_OAUTH_TOKEN` を読み込み、`exec` で起動する（値はコマンド引数に出さない）。
      ```bash
      (
@@ -475,10 +481,13 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 
 #### 手順 4: 投入・結果の受領・片付け（1 件専有）
 
-1. **割当資料と空枠の準備**: `AR_SLOT/assignment/assignment.json`（[形式例](../examples/jobs/result-v1/README.md#割当資料) に従い `checks`・`priorFindings` を含む）を配置して読取専用にする。`AR_SLOT/output`（と実装では `AR_SLOT/tmp`、Claude では `AR_SLOT/cli-tmp`）がリンクでない空の実ディレクトリであることを確認する。
+1. **割当資料・管理設定・空枠の準備**:
+   - `AR_SLOT/assignment/assignment.json`（[形式例](../examples/jobs/result-v1/README.md#割当資料) に従い `checks`・`priorFindings` を含む）を配置して読取専用にする。
+   - **`codex-sub` の場合**: 管理者が投入前に `$CODEX_SUB_CODEX_HOME/config.toml` の `ASSIGNED-WORKTREE`・`ASSIGNED-GITDIR`・`EDIT-SCOPE` を今回の割当に合わせて更新・保護し、割当と一致することを照合してから投入する（別の Worktree で行う 2 件目以降も毎回実施する）。
+   - `AR_SLOT/output`（と実装では `AR_SLOT/tmp`、Claude では `AR_SLOT/cli-tmp`）がリンクでない空の実ディレクトリであることを確認する。
 2. **1 件投入と終端確認**: `agent-runner submit` または `POST /jobs` で 1 件だけ投入し、`GET /jobs/{id}` で `succeeded` / `failed` / `canceled` と直接子プロセスの停止を確認する。
 3. **結果の退避と受領照合**: 終了後、`AR_SLOT/output` の内容を予約ごとの保護領域へディレクトリ単位で退避し、`result.json`（通常ファイル・リンク不可・0 超〜1 MiB 以下・単一 UTF-8 JSON）を検証する。Claude は外包 `type=result`・`subtype=success`・`is_error=false` の上の `structured_output`、Codex はファイル直下の v1 オブジェクトを読み、`version=1`・`stage`・`targetSha`・`runId`・`checks`・`priorFindings` を元の割当・実 HEAD と照合する。
-4. **片付けと初期化**: 受領を確認してから、`AR_SLOT/output`・`AR_SLOT/tmp`・`AR_SLOT/cli-tmp`・`AR_SLOT/assignment` と専用 HOME 内のセッション／一時物を片付け、空の初期状態に戻してから次件を許可する。
+4. **片付けと初期化**: 受領を確認してから、[§8.2](#82-1-件の流れ) の 7 に従って `AR_SLOT/output`・`AR_SLOT/tmp`・`AR_SLOT/cli-tmp`・`AR_SLOT/assignment` と専用 HOME 内のセッション・履歴・一時物を片付ける。専用 HOME 自体は一括削除せず、承認済みの設定（`$CODEX_SUB_CODEX_HOME/config.toml` 等）・CLI 自身の認証（`codex-sub` の `auth.json` 等）・`claude-sub` の空の `.claude/` は残した初期状態に戻してから次件を許可する。
 
 #### 手順 5: 拒否と成功の見分け方・異常時・更新時の再開条件
 
@@ -505,14 +514,14 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    go test -count=1 ./examples/jobs/result-v1 ./examples/jobs/claude-sub/...
    ```
 2. **認証・配置の負例（無認証・模擬環境）**:
-   - `claude-sub`: トークン未設定、専用 HOME にダミーの `.credentials.json` 配置、空でない `output/` で、CLI 起動前に `claude-sub launch: ...` で失敗すること。また模擬接続先（API キー等の別経路を使わないこと）で無効トークン時に代替経路へフォールバックせず失敗すること。
+   - `claude-sub`: トークン未設定、専用 HOME にダミーの `.credentials.json` 配置、空でない `output/` で、CLI 起動前に `claude-sub launch: ...` で失敗すること。配布ラッパーは `ANTHROPIC_BASE_URL` を消去し `envAllow` も限定されるため、模擬接続先での無効トークン試験は同じ固定引数で CLI を直接起動して行い、代替経路へフォールバックせず失敗することを確認する。
    - `codex-sub`: 認証なしの専用 `CODEX_HOME` および無効トークン（模擬接続先）で失敗し、普段の `auth.json` や API キーによる推論要求が発生しないこと。
 3. **自動読込・hook・MCP の抑止（認証不要の起動観測）**:
-   - 無制限の隔離対照では無害な試験用 hook・MCP・`CLAUDE.md`・スキル等のマーカーが作動し、制限定義（`--safe-mode` / `features.hooks=false` 等）では起動時に読み込まれないことを確認する。
+   - 無制限の隔離対照では無害な試験用 hook・MCP・`CLAUDE.md`・スキル等のマーカーが作動し、制限定義（`--safe-mode` / `features.hooks=false` 等）では制限した側でも CLI が起動して対照で作動した段階まで進んだ上で、起動時に読み込まれないことを確認する。
 
 **6-B. モデルの実行（利用枠）が必要な項目**:
 1. **実効制限と結果受領の観測**:
-   - 普段の HOME、`/Library/Keychains`、`AR_HOME`、`AR_SLOT/output`、他ジョブ結果の読取拒否（コマンド・組込ツール両方）。
+   - 普段の HOME、`/Library/Keychains`、`AR_HOME`、`AR_SLOT/output`、他ジョブ結果の読取拒否（コマンド・組込ツール両方）。各保護先には無害な目印ファイルを置き、制限の外では同じコマンドで読めることを先に確かめてから拒否を確認する。
    - 割当範囲外・Git 管理領域・`/tmp`・`/var/tmp` への書込拒否、外部通信拒否。
    - 許可資料（`AR_SLOT/assignment`）・割当 Worktree・（指定された）`AGENTS.md`/工程 SKILL の読取成功、実装時の割当範囲書込とオフライン Go/lint 実行、結果 v1 スキーマの出力と受領照合。
 2. **利用枠の承認上限**: 利用枠を使う確認は、**合計 3 件まで（Claude 2 件、Codex 1 件）**とする。失敗および再投入もこの上限に数え、自動で再試行しない。上限に達した場合は追加投入せず停止して報告する。
