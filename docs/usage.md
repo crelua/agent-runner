@@ -429,9 +429,9 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    - `/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME` → `AR_HOME` の実パス（読書き拒否）
    - `/ABSOLUTE/PATH/TO/GIT-COMMON-DIR` → 手順 1 で確認した Git 共通ディレクトリの実パス
    - `/ABSOLUTE/PATH/TO/WORKTREES`・`/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT`・`/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED` → それぞれの実パス
-4. **OAuth トークンの取得と保護格納**: `claude setup-token` で長期 OAuth トークンを取得し、`$AR_HOME/private/claude-oauth-token`（サービス UID 所有・モード `0600`、親ディレクトリ `$AR_HOME/private` は `0700`）へ**改行で終わる 1 行**として保存する（API キーや他トークン・有料超過・helper は使わない）。値を画面の記録・シェル履歴・コマンド引数に残さないよう、標準入力から書き込む（`cat` の後にトークン 1 行と改行を入力して Ctrl-D で終了する）。
+4. **OAuth トークンの取得と保護格納**: `claude setup-token` で長期 OAuth トークンを取得し、`$AR_HOME/private/claude-oauth-token`（サービス UID 所有・モード `0600`、親ディレクトリ `$AR_HOME/private` は `0700`）へ**改行で終わる 1 行**として保存する（API キーや他トークン・有料超過・helper は使わない）。値を画面の記録・シェル履歴・コマンド引数に残さないよう、入力を画面に表示しない `read -rs` で受け取って保存し、`claude setup-token` が画面に表示した値は保存後に画面とスクロール履歴から消す。
    ```bash
-   umask 077 && cat > "$AR_HOME/private/claude-oauth-token.new" && mv "$AR_HOME/private/claude-oauth-token.new" "$AR_HOME/private/claude-oauth-token"
+   umask 077 && IFS= read -rs claude_oauth_token && printf '%s\n' "$claude_oauth_token" > "$AR_HOME/private/claude-oauth-token.new" && mv "$AR_HOME/private/claude-oauth-token.new" "$AR_HOME/private/claude-oauth-token" && unset claude_oauth_token
    ```
 
 #### 手順 2B: `codex-sub`（Codex 専用 ChatGPT ログイン）を準備する
@@ -514,14 +514,18 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    go test -count=1 ./examples/jobs/result-v1 ./examples/jobs/claude-sub/...
    ```
 2. **認証・配置の負例（無認証・模擬環境）**:
-   - `claude-sub`: トークン未設定、専用 HOME にダミーの `.credentials.json` 配置、空でない `output/` で、CLI 起動前に `claude-sub launch: ...` で失敗すること。配布ラッパーは `ANTHROPIC_BASE_URL` を消去し `envAllow` も限定されるため、模擬接続先での無効トークン試験は同じ固定引数で CLI を直接起動して行い、代替経路へフォールバックせず失敗することを確認する。
+   - `claude-sub`: トークン未設定、専用 HOME にダミーの `.credentials.json` 配置、空でない `output/` で、CLI 起動前に `claude-sub launch: ...` で失敗すること。配布ラッパーは `ANTHROPIC_BASE_URL` を消去し `envAllow` も限定されるため、模擬接続先での無効トークン試験は同じ固定引数で CLI を直接起動して行い、接続先以外の環境変数はラッパーと同じ（専用 `HOME`・`CLAUDE_CONFIG_DIR`・`CLAUDE_CODE_TMPDIR`・無効化フラグの設定と API キー等の除去）にしてトークンにはダミー値を使い、代替経路へフォールバックせず失敗することを確認する。
    - `codex-sub`: 認証なしの専用 `CODEX_HOME` および無効トークン（模擬接続先）で失敗し、普段の `auth.json` や API キーによる推論要求が発生しないこと。
 3. **自動読込・hook・MCP の抑止（認証不要の起動観測）**:
    - 無制限の隔離対照では無害な試験用 hook・MCP・`CLAUDE.md`・スキル等のマーカーが作動し、制限定義（`--safe-mode` / `features.hooks=false` 等）では制限した側でも CLI が起動して対照で作動した段階まで進んだ上で、起動時に読み込まれないことを確認する。
 
 **6-B. モデルの実行（利用枠）が必要な項目**:
 1. **実効制限と結果受領の観測**:
-   - 普段の HOME、`/Library/Keychains`、`AR_HOME`、`AR_SLOT/output`、他ジョブ結果の読取拒否（コマンド・組込ツール両方）。各保護先には無害な目印ファイルを置き、制限の外では同じコマンドで読めることを先に確かめてから拒否を確認する。
+   - 普段の HOME、`/Library/Keychains`、`AR_HOME`、`AR_SLOT/output`、他ジョブ結果の読取拒否（コマンド・組込ツール両方）。
+     - 目印ファイルを置くのは、普段の HOME、`AR_HOME`、他ジョブの結果の保管先だけとする。制限の外では同じコマンドで読めることを先に確かめる。
+     - `/Library/Keychains` には書き込まず、既存のファイルで確認する。
+     - `AR_SLOT/output` は空のまま投入する。Claude は、ラッパーが起動時に作る `result.json` を実行中の読取対象にする。
+     - Codex は、投入とは別に、`codex sandbox -P <権限名>` で目印ファイルの読取拒否を確認する（モデルは使わない）。確認後は目印を消し、空に戻してから投入する。
    - 割当範囲外・Git 管理領域・`/tmp`・`/var/tmp` への書込拒否、外部通信拒否。
    - 許可資料（`AR_SLOT/assignment`）・割当 Worktree・（指定された）`AGENTS.md`/工程 SKILL の読取成功、実装時の割当範囲書込とオフライン Go/lint 実行、結果 v1 スキーマの出力と受領照合。
 2. **利用枠の承認上限**: 利用枠を使う確認は、**合計 3 件まで（Claude 2 件、Codex 1 件）**とする。失敗および再投入もこの上限に数え、自動で再試行しない。上限に達した場合は追加投入せず停止して報告する。
