@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -39,6 +40,40 @@ func TestCodexSubInvocation(t *testing.T) {
 				t.Errorf("CLI 代役の引数または環境が不正: %q", log)
 			}
 		})
+	}
+}
+
+func TestCodexSubCommandsUseDedicatedHome(t *testing.T) {
+	config, err := os.ReadFile(filepath.Join(repoRoot, "examples/jobs/codex-sub-settings/config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 配布テンプレートの固定形式から、対象テーブルにある HOME の代入をすべて拾う。
+	var homes []string
+	var inShellEnvSet bool
+	for rawLine := range strings.SplitSeq(string(config), "\n") {
+		line, _, _ := strings.Cut(rawLine, "#")
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			inShellEnvSet = line == "[shell_environment_policy.set]"
+			continue
+		}
+		if !inShellEnvSet {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		switch strings.TrimSpace(key) {
+		case "HOME", `"HOME"`, `'HOME'`:
+			if ok {
+				homes = append(homes, strings.TrimSpace(value))
+			}
+		}
+	}
+
+	want := []string{strconv.Quote(markerCodexSubHome)}
+	if !slices.Equal(homes, want) {
+		t.Errorf("shell_environment_policy.set の HOME = %q; want %q", homes, want)
 	}
 }
 
