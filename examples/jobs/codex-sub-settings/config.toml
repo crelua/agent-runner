@@ -46,6 +46,9 @@ GOTELEMETRY = "off"
 ":root" = "deny"
 ":minimal" = "read"
 ":slash_tmp" = "deny"
+# /var/tmp は :minimal などの既定範囲で書込可能になるため、実体とリンクの両方を拒否する。
+"/var/tmp" = "deny"
+"/private/var/tmp" = "deny"
 "/ABSOLUTE/PATH/TO/USUAL-HOME" = "deny"
 "/ABSOLUTE/PATH/TO/CODEX-SUB-HOME" = "deny"
 "/ABSOLUTE/PATH/TO/CODEX-SUB-CODEX-HOME" = "deny"
@@ -61,6 +64,8 @@ GOTELEMETRY = "off"
 "/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT/output" = "deny"
 "/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED" = "read"
 "/ABSOLUTE/PATH/TO/CODEX-CLI-RELEASE" = "read"
+# macOS の /usr/bin/git は Command Line Tools を呼ぶ中継役のため、読取だけを許可する。
+"/Library/Developer/CommandLineTools" = "read"
 
 [permissions.code-review.network]
 enabled = false
