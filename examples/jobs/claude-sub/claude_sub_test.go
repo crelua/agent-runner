@@ -69,8 +69,8 @@ func TestClaudeSubStartsCLIWithFixedEnvironment(t *testing.T) {
 				t.Fatalf("実行結果 = %+v", result)
 			}
 			got := f.observation(t)
-			if !slices.Equal(got.Args[1:], inv.Args) || got.Stdin != inv.Stdin || got.Dir != inv.Dir {
-				t.Error("固定引数・固定指示・作業ディレクトリが CLI にそのまま渡っていない")
+			if !slices.Equal(got.Args[1:], withAssignedWorktree(t, inv.Args, inv.Dir)) || got.Stdin != inv.Stdin || got.Dir != inv.Dir {
+				t.Error("固定引数（差込位置を除く）・固定指示・作業ディレクトリが CLI にそのまま渡っていない")
 			}
 			if strings.Contains(strings.Join(got.Args, "\n"), oauthToken) {
 				t.Error("トークンが引数にある")
@@ -108,7 +108,8 @@ func TestWrapperDropsAlternativeCredentials(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, f.wrapper)
+	cmd := exec.CommandContext(ctx, f.wrapper, f.prepare(t, "claude-sub-code-review").Args...)
+	cmd.Dir = f.worktree()
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "CLAUDE_CODE_OAUTH_TOKEN=" + oauthToken,
 		"ANTHROPIC_API_KEY=" + apiKey, "ANTHROPIC_AUTH_TOKEN=x", "ANTHROPIC_BASE_URL=http://127.0.0.1:1",

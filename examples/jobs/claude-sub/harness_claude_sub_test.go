@@ -187,6 +187,8 @@ func (f *fixture) execute(t *testing.T, jobType string) runner.Result {
 }
 
 func (f *fixture) dataDir() string    { return filepath.Join(f.root, "data") }
+func (f *fixture) worktrees() string  { return filepath.Join(f.root, "worktrees") }
+func (f *fixture) worktree() string   { return filepath.Join(f.worktrees(), workDir) }
 func (f *fixture) resultPath() string { return filepath.Join(f.slot, "output", "result.json") }
 
 func (f *fixture) log(t *testing.T) string {
