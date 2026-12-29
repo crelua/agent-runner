@@ -394,6 +394,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 | `code-review@codex-sub` | `codex-sub-code-review` | Codex CLI `0.174.0`（専用 ChatGPT ログイン） | `gpt-6.2-sol` / `high` |
 
 **前提と制約**:
+- **導入済み環境の更新・追加**: [§11.1](#111-設定の更新と-req-0003-からの移行) に従い、手順 2B で稼働先の `config.toml` を入れ替える前に、先に全投入入口を閉じ、既存ジョブを受領して旧 `serve` を停止する。手順 3 の配備と再確認が済むまで入口を開かない。
 - **事前準備**: [§2](#2-ビルド)（バイナリ `agent-runner` のビルド）、[§3](#3-配置の全体像とトークンの生成)（配置先の準備と `serve` 用トークン `$AR_HOME/private/token` の生成）、[§5.2](#52-起動)（起動ラッパー `agent-runner-serve.sh` の配置と置換）が完了していること。
 - 対象は **macOS で手動フォアグラウンド起動する `serve`** に限る。Linux での同等の読取分離は未確認、LaunchAgent（`launchd`）は非対応である。
 - 導入先で制限の実効性（[§12](#12-導入先で確認する事項未検証事項) の G05・G06）を確認できるまで本番運用へ有効にしない。
@@ -420,7 +421,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    install -d -m 700 "$CODEX_SUB_HOME" "$CODEX_SUB_CODEX_HOME"
    ```
 
-   後から `codex-sub` を加えるときは同じ場所を使い、定義の生成・照合と手順 3 の 2 つの確認をやり直す。別の場所を使う場合は `claude-sub` の定義側の保護先も更新する。
+   片方だけを使っていて後からもう一方を加えるときは、`AR_SUB_PROFILES` を `both` に変更してから追加する CLI の準備（Claude は手順 2A、Codex は手順 2B）に進む。両方の定義を含めて再生成・配備し、手順 3 の 2 つの確認をやり直す。Codex を加える場合は先に確保した専用ホームを使う。別の場所を使う場合は Claude 側の定義の保護先も更新する。
 
 #### 手順 2A: `claude-sub`（Claude Code サブスクリプション）を準備する
 
@@ -431,7 +432,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    ```sh
    install -d -m 700 "$AR_CLAUDE_SUB_HOME" "$AR_CLAUDE_SUB_HOME/.claude"
    ```
-2. **ラッパーの配置と置換**: `examples/jobs/claude-sub/claude-sub-exec.sh` を管理者が保護した場所（例: `/opt/agent-runner/libexec/claude-sub-exec.sh`）にコピーし、サービス UID には実行・読取のみ許可（書込不可）とする。ラッパー内の次の 4 変数を絶対実パスに置換する。
+2. **ラッパーの配置と置換**: `examples/jobs/claude-sub/claude-sub-exec.sh` を確認コマンドが参照する `$AR_PREFIX/libexec/claude-sub-exec.sh` にコピーし、サービス UID には実行・読取のみ許可（書込不可）とする。ラッパー内の次の 4 変数を絶対実パスに置換する。
    - `claude`: Claude Code 実行ファイルの実パス
    - `slot`: `AR_SLOT` の実パス
    - `sub_home`: `AR_CLAUDE_SUB_HOME` の実パス
@@ -473,7 +474,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 #### 手順 3: 定義の生成・照合・配備と `serve` の起動
 
 1. **生成と照合**: [§4.3](#43-非稼働の場所で生成照合する) のコマンドで、編集済みの正本から `jobs.json` と `routes.tsv` を生成・照合する。
-2. **定義の配備**: [§11.1](#111-設定の更新と-req-0003-からの移行) に従って入口を閉じ、旧 `serve` を停止する。候補の `jobs.json` と `routes.tsv` を `$AR_PREFIX/etc/` に配備する（Actions を使う場合は `AR_PREFIX=/opt/agent-runner`）。親ディレクトリを含む書込分離と、候補とのバイト一致を確認する。REQ-0011 から更新する場合は待機中・実行中のジョブがないことを確認し、定義と `config.toml` を同じ世代にそろえて入れ替える。両方を導入した Mac では、入れ替えと再確認が済むまで `claude-sub` の実装ジョブと旧 `codex` のジョブを動かさない。
+2. **定義の配備**: [§11.1](#111-設定の更新と-req-0003-からの移行) に従い、更新・追加時は入口が閉じ、旧 `serve` が停止していることを確認する。候補の `jobs.json` と `routes.tsv` を `$AR_PREFIX/etc/` に配備する（Actions を使う場合は `AR_PREFIX=/opt/agent-runner`）。親ディレクトリを含む書込分離と、候補とのバイト一致を確認する。REQ-0011 から更新する場合は待機中・実行中のジョブがないことを確認し、定義と `config.toml` を同じ世代にそろえて入れ替える。両方を導入した Mac では、入れ替えと再確認が済むまで `claude-sub` の実装ジョブと旧 `codex` のジョブを動かさない。
 3. **置換漏れを確認する**: 配備したファイルを明示して、`/ABSOLUTE/PATH` と `EDIT-SCOPE` を検索する。各ファイルで終了コード 1（該当なし）のときだけ合格とする。0 は置換漏れ、2 は対象不足や読取エラーで、どちらも不合格となる。差込位置は次の値確認で扱う。以降の確認は `sh` と `zsh` のどちらにも貼り付けられる。
 
    <!-- usage-4.11: check-markers -->
@@ -507,7 +508,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    )
    ```
 
-4. **保護先の値を確認する**: 両方の確認に合格するまで起動しない。配備した `jobs.json` の JSON と、配布例の表名・1 行 1 項目の形式で展開した `config.toml` の該当項目を照合する。パスは実在するディレクトリの絶対実パス（リンクや末尾の `/` を含まない表記）とする。ここでは認証ファイルを開かない。
+4. **保護先の値を確認する**: 両方の確認に合格するまで起動しない。配備した `jobs.json` の各プロファイルの有無を `AR_SUB_PROFILES` と照合し、その形態に応じて保護先の値を確認する。`config.toml` は配布例の表名・1 行 1 項目の形式で展開する。配布例にない `permissions` の表名は不合格となる。パスは実在するディレクトリの絶対実パス（リンクや末尾の `/` を含まない表記）とする。ここでは認証ファイルを開かない。
 
    <!-- usage-4.11: check-values -->
    ```sh
@@ -528,6 +529,20 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 
    my ($mode, $prefix, $usual, $ar_home, $home, $codex_home) = @ARGV;
    $mode =~ /\A(?:both|claude-sub|codex-sub)\z/ or fail('AR_SUB_PROFILES');
+   length($prefix) or fail('AR_PREFIX');
+   my $jobs_file = open_config("$prefix/etc/jobs.json", 'jobs.json');
+   my $jobs = eval { local $/; decode_json(<$jobs_file>)->{jobs} };
+   ref($jobs) eq 'HASH' or fail('jobs.json');
+   my @job_types = sort keys %$jobs;
+   my @mismatches;
+   for my $profile ('claude-sub', 'codex-sub') {
+       my $enabled = $mode eq 'both' || $mode eq $profile;
+       my $present = grep { /\A\Q$profile\E-/ } @job_types;
+       push @mismatches, "$profile の定義がありません" if $enabled && !$present;
+       push @mismatches, "$profile の定義が残っています" if !$enabled && $present;
+   }
+   fail('jobs.json / AR_SUB_PROFILES / ' . join('、', @mismatches)) if @mismatches;
+
    my %paths = (CODEX_SUB_HOME => $home, CODEX_SUB_CODEX_HOME => $codex_home);
    if ($mode ne 'codex-sub') {
        $paths{AR_USUAL_HOME} = $usual;
@@ -540,11 +555,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    }
 
    if ($mode ne 'codex-sub') {
-       length($prefix) or fail('AR_PREFIX');
-       my $fh = open_config("$prefix/etc/jobs.json", 'jobs.json');
-       my $jobs = eval { local $/; decode_json(<$fh>)->{jobs} };
-       ref($jobs) eq 'HASH' or fail('jobs.json');
-       my @types = grep { /\Aclaude-sub-/ } sort keys %$jobs;
+       my @types = grep { /\Aclaude-sub-/ } @job_types;
        for my $type ('claude-sub-code-review', 'claude-sub-implementation') {
            exists $jobs->{$type} or fail("jobs.json / $type");
        }
@@ -584,11 +595,17 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
        my $review = 'permissions.code-review.filesystem';
        my $impl = 'permissions.implementation';
        my %tables = map { $_ => {} } ($env, $review, $impl, "$impl.filesystem");
+       my %permission_tables = map { $_ => 1 }
+           ($review, 'permissions.code-review.network', $impl, "$impl.filesystem", "$impl.network");
        my $table = '';
        while (my $line = <$fh>) {
            if ($line =~ /^\s*\[/) {
                ($table) = $line =~ /^\s*\[([\w.-]+)\]\s*(?:#.*)?$/;
                $table //= '';
+               if ($line =~ /^\s*\[\[?\s*(?:permissions|"permissions"|'permissions')(?=[.\]\s])/
+                   && !$permission_tables{$table}) {
+                   fail('config.toml / permissions の表名（配布例の形式）');
+               }
                next;
            }
            next unless exists $tables{$table} && $line !~ /^\s*(?:#|$)/;
@@ -681,7 +698,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 
 1. **割当資料・管理設定・空枠の準備**:
    - `AR_SLOT/assignment/assignment.json`（[形式例](../examples/jobs/result-v1/README.md#割当資料) に従い `checks`・`priorFindings` を含む）を配置して読取専用にする。
-   - **`codex-sub` の場合**: 管理者が投入前に `$CODEX_SUB_CODEX_HOME/config.toml` の `ASSIGNED-WORKTREE`・`ASSIGNED-GITDIR`・`EDIT-SCOPE` を今回の割当に合わせて更新・保護し、割当と一致することを照合してから投入する（別の Worktree で行う 2 件目以降も毎回実施する）。
+   - **`codex-sub` の場合**: 管理者が投入前に `$CODEX_SUB_CODEX_HOME/config.toml` の `ASSIGNED-WORKTREE`・`ASSIGNED-GITDIR`・`EDIT-SCOPE` を今回の割当に合わせて更新・保護し、割当との一致を照合する。更新後は、手順 3 の 3 と 4（置換漏れと保護先の値の確認）をやり直し、両方に合格してから投入する。別の Worktree で行う 2 件目以降も毎回実施する。
    - **Codex の専用 HOME**: `ls -A "$CODEX_SUB_HOME"` が成功して空であることを毎回確かめる。項目があれば内容を確認して片付ける。制限の外でこの HOME を使って Git や Go を動かさない。ファイルができると Git や Go の警告が再発することがある。
    - `AR_SLOT/output`（と実装では `AR_SLOT/tmp`、Claude では `AR_SLOT/cli-tmp`）がリンクでない空の実ディレクトリであることを確認する。
 2. **1 件投入と終端確認**: `agent-runner submit` または `POST /jobs` で 1 件だけ投入し、`GET /jobs/{id}` で `succeeded` / `failed` / `canceled` と直接子プロセスの停止を確認する。

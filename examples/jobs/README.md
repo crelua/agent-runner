@@ -52,7 +52,7 @@ done
 
 | マーカー | 置換先と準備 |
 | --- | --- |
-| `/ABSOLUTE/PATH/TO/claude-sub-exec` | 管理者が保護した場所に置いたラッパー。`/ABSOLUTE/PATH/TO/claude` より先に置換する |
+| `/ABSOLUTE/PATH/TO/claude-sub-exec` | 管理者が保護した `$AR_PREFIX/libexec/claude-sub-exec.sh`。`/ABSOLUTE/PATH/TO/claude` より先に置換する |
 | `/ABSOLUTE/PATH/TO/claude` | Claude Code の実行ファイル（ラッパー内） |
 | `/ABSOLUTE/PATH/TO/AGENT-RUNNER-CLAUDE-SUB-HOME` | この定義専用の HOME（ラッパー内）。空の `.claude/` を用意し、ログインしない。API キー用の定義や普段の HOME と共有しない |
 | `/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT` | 投入枠。`assignment/` に加え、予約ごとに空の実ディレクトリ `output/`（結果）と `cli-tmp/`（CLI 自身の一時領域）を用意する。実装では空の `tmp/` も用意する |
@@ -62,7 +62,7 @@ done
 | `/ABSOLUTE/PATH/TO/CODEX-SUB-CODEX-HOME` | Codex 専用の `CODEX_HOME`。Claude 単独でも空の実ディレクトリ（0700）を確保し、後から Codex を導入するときも同じ値を使う |
 | `/ABSOLUTE/PATH/TO/GIT-COMMON-DIR` | 割当 Worktree の共通 Git ディレクトリ（読取のみ）。`git rev-parse --git-common-dir` の実パス |
 
-Codex の 2 つの専用ホームは、`claude-sub` の両工程の拒否規則、Codex のログイン、`config.toml`、`serve` で一致させます。Claude 単独で必要なのは空のディレクトリだけです。Codex を追加したら定義を再生成して運用ガイドの置換・値確認をやり直します。
+Codex の 2 つの専用ホームは、`claude-sub` の両工程の拒否規則、Codex のログイン、`config.toml`、`serve` で一致させます。Claude 単独で必要なのは空のディレクトリだけです。後からいずれかの CLI を追加するときは `AR_SUB_PROFILES` を `both` に変更し、両方の定義を再生成して運用ガイドの置換・値確認をやり直します。
 
 `WORKTREES` と `AGENT-RUNNER-TRUSTED` は既存の定義と同じです。`WORKTREES` はラッパー内の `worktrees` にも同じ実パスを入れます。定義の `--settings` にある `@AGENT-RUNNER-ASSIGNED-WORKTREE@` は導入時に置換しません。ラッパーが起動のたびに、作業ディレクトリが `WORKTREES` 直下の `issue-<先頭ゼロなしの正の整数>`（リンクでない実ディレクトリ）であることを確かめ、その実パスをこの 1 か所に入れます（Bash から読めるのは割当 Worktree だけで、他の Worktree は読めません）。合わない場合や差込位置が 1 か所でない場合は、CLI を起動せずに失敗します。拒否規則は許可より優先されるため、Worktree、投入枠、共通 Git ディレクトリ、CLI と開発ツールは、普段の HOME、`serve` の管理ディレクトリ、`/tmp`、`/var/tmp` の外に置きます。共通 Git ディレクトリは Worktree 群の外に置きます。
 

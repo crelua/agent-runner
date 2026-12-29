@@ -31,60 +31,62 @@ func TestUsageSubInstall(t *testing.T) {
 }
 
 func TestUsageRejectsEachUnreplacedMarker(t *testing.T) {
-	f := newUsageFixture(t, usageBoth)
-	f.prepare(t, "/bin/sh")
-	sources := []struct{ template, deployed string }{
-		{usageJobs + "claude-sub.json", "prefix/etc/jobs.json"},
-		{usageJobs + "codex-sub.json", "prefix/etc/jobs.json"},
-		{usageJobs + "claude-sub/claude-sub-exec.sh", "prefix/libexec/claude-sub-exec.sh"},
-		{usageJobs + "codex-sub-settings/config.toml", "codex-config/config.toml"},
-		{"agent-runner-serve.sh", "prefix/libexec/agent-runner-serve.sh"},
-	}
-	locations := make(map[string]string)
-	for _, src := range sources {
-		body := readUsageFile(t, src.template)
-		for _, marker := range usageMarker.FindAllString(body, -1) {
-			locations[marker] = src.deployed
-		}
-	}
-	for marker := range locations {
-		if _, ok := f.markers()[marker]; !ok {
-			t.Errorf("配布物に置換一覧にないマーカー: %s", marker)
-		}
-	}
-	for marker := range f.markers() {
-		t.Run(marker, func(t *testing.T) {
-			target := locations[marker]
-			if target == "" {
-				t.Fatal("置換一覧のマーカーが配布物にない")
+	for _, mode := range []string{usageBoth, usageClaude, usageCodex} {
+		t.Run(mode, func(t *testing.T) {
+			f := newUsageFixture(t, mode)
+			f.prepare(t, "/bin/sh")
+			locations := usageMarkerLocations(t, mode)
+			if mode == usageBoth {
+				for marker := range f.markers() {
+					if locations[marker] == "" {
+						t.Errorf("置換一覧のマーカーが配布物にない: %s", marker)
+					}
+				}
 			}
-			p := f.path(target)
-			original := readUsageFile(t, p)
-			value := f.replace(marker)
-			rewriteUsageValue(t, p, original, value, marker)
-			t.Cleanup(func() { writeFile(t, p, original, 0o600) })
+			for marker, target := range locations {
+				t.Run(marker, func(t *testing.T) {
+					if _, ok := f.markers()[marker]; !ok {
+						t.Fatalf("配布物に置換一覧にないマーカー: %s", marker)
+					}
+					p := f.path(target)
+					original := readUsageFile(t, p)
+					rewriteUsageValue(t, p, original, f.replace(marker), marker)
+					t.Cleanup(func() { writeFile(t, p, original, 0o600) })
 
-			requireUsageFailure(t, f, "check-markers", "未置換", target)
+					requireUsageFailure(t, f, "check-markers", "未置換", target)
+				})
+			}
 		})
 	}
 }
 
 func TestUsageRejectsMissingCheckTarget(t *testing.T) {
-	f := newUsageFixture(t, usageBoth)
-	f.prepare(t, "/bin/sh")
-	for _, target := range []string{"prefix/etc/jobs.json", "prefix/etc/routes.tsv", "prefix/libexec/claude-sub-exec.sh", "codex-config/config.toml", "prefix/libexec/agent-runner-serve.sh"} {
-		t.Run(target, func(t *testing.T) {
-			p := f.path(target)
-			if err := os.Rename(p, p+".saved"); err != nil {
-				t.Fatal(err)
+	for _, mode := range []string{usageBoth, usageClaude, usageCodex} {
+		t.Run(mode, func(t *testing.T) {
+			f := newUsageFixture(t, mode)
+			f.prepare(t, "/bin/sh")
+			targets := []string{"prefix/etc/jobs.json", "prefix/etc/routes.tsv", "prefix/libexec/agent-runner-serve.sh"}
+			if mode != usageCodex {
+				targets = append(targets, "prefix/libexec/claude-sub-exec.sh")
 			}
-			t.Cleanup(func() {
-				if err := os.Rename(p+".saved", p); err != nil {
-					t.Error(err)
-				}
-			})
+			if mode != usageClaude {
+				targets = append(targets, "codex-config/config.toml")
+			}
+			for _, target := range targets {
+				t.Run(target, func(t *testing.T) {
+					p := f.path(target)
+					if err := os.Rename(p, p+".saved"); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if err := os.Rename(p+".saved", p); err != nil {
+							t.Error(err)
+						}
+					})
 
-			requireUsageFailure(t, f, "check-markers", "確認できません", target)
+					requireUsageFailure(t, f, "check-markers", "確認できません", target)
+				})
+			}
 		})
 	}
 }
@@ -130,6 +132,35 @@ func TestUsageRejectsWrongClaudeSettings(t *testing.T) {
 
 			requireUsageFailure(t, f, "check-values", "claude-sub-code-review", tc.diagnostic)
 		})
+	}
+}
+
+func TestUsageRejectsWrongClaudeProtectionPaths(t *testing.T) {
+	f := newUsageFixture(t, usageBoth)
+	f.prepare(t, "/bin/sh")
+	p := f.path("prefix/etc/jobs.json")
+	good := readUsageFile(t, p)
+	for _, stage := range []string{"code-review", "implementation"} {
+		jobType := "claude-sub-" + stage
+		for _, home := range []struct{ variable, dir string }{
+			{"AR_USUAL_HOME", "usual home"},
+			{"AR_HOME", "state"},
+			{"CODEX_SUB_HOME", "codex-home"},
+			{"CODEX_SUB_CODEX_HOME", "codex-config"},
+		} {
+			path := f.path(home.dir)
+			for _, rule := range []struct{ before, diagnostic string }{
+				{`\",\"` + path + `\",`, "sandbox.filesystem.denyRead"},
+				{"Read(/" + path + "/**)", "permissions.deny Read"},
+				{"Edit(/" + path + "/**)", "permissions.deny Edit"},
+			} {
+				t.Run(stage+"/"+home.variable+"/"+rule.diagnostic, func(t *testing.T) {
+					rewriteUsageClaudeRule(t, p, good, jobType, rule.before, strings.Replace(rule.before, path, "/wrong/protection-dir", 1))
+
+					requireUsageFailure(t, f, "check-values", jobType, rule.diagnostic+" / "+home.variable)
+				})
+			}
+		}
 	}
 }
 
@@ -229,5 +260,63 @@ func requireUsageFailure(t *testing.T, f usageFixture, id, diagnostic, detail st
 			t.Fatalf("%s: sh と zsh の結果が異なる", id)
 		}
 		previous = got
+	}
+}
+
+func TestUsageRejectsModeMismatchWithBrokenProtection(t *testing.T) {
+	for _, mode := range []string{usageClaude, usageCodex} {
+		t.Run(mode, func(t *testing.T) {
+			f := newUsageFixture(t, usageBoth)
+			f.prepare(t, "/bin/sh")
+			unexpected := usageCodex
+			if mode == usageClaude {
+				p := f.path("codex-config/config.toml")
+				denial := `"` + f.path("codex-config") + `" = "deny"`
+				rewriteUsageValue(t, p, readUsageFile(t, p), denial, strings.Replace(denial, `"deny"`, `"read"`, 1)+"\n# EDIT-SCOPE")
+			} else {
+				unexpected = usageClaude
+				p := f.path("prefix/etc/jobs.json")
+				good := readUsageFile(t, p)
+				denial := `,\"` + f.path("codex-config") + `\"`
+				if strings.Count(good, denial) != 2 {
+					t.Fatal("両工程の denyRead を変更できない")
+				}
+				if err := os.Chmod(p, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, p, strings.ReplaceAll(good, denial, ""), 0o600)
+			}
+
+			requireUsageFailure(t, f, "check-values", "AR_SUB_PROFILES", unexpected, "AR_SUB_PROFILES="+mode)
+		})
+	}
+}
+
+func TestUsageRejectsModeWithMissingProfile(t *testing.T) {
+	for _, tc := range []struct{ deployed, missing string }{
+		{usageClaude, usageCodex},
+		{usageCodex, usageClaude},
+	} {
+		t.Run(tc.missing, func(t *testing.T) {
+			f := newUsageFixture(t, tc.deployed)
+			f.prepare(t, "/bin/sh")
+
+			requireUsageFailure(t, f, "check-values", "AR_SUB_PROFILES", tc.missing+" の定義がありません", "AR_SUB_PROFILES=both")
+		})
+	}
+}
+
+func TestUsageRejectsUnknownPermissionTable(t *testing.T) {
+	f := newUsageFixture(t, usageCodex)
+	f.prepare(t, "/bin/sh")
+	p := f.path("codex-config/config.toml")
+	good := readUsageFile(t, p)
+	for _, table := range []string{`[permissions."implementation".filesystem]`, "[permissions.other]", `[ "permissions".implementation.filesystem ]`} {
+		t.Run(table, func(t *testing.T) {
+			brokenTable := table + "\n" + `"` + f.path("codex-home") + `" = "read"`
+			rewriteUsageValue(t, p, good, "[permissions.implementation.filesystem]", brokenTable)
+
+			requireUsageFailure(t, f, "check-values", "config.toml", "permissions の表名")
+		})
 	}
 }

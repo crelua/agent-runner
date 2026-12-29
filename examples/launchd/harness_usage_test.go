@@ -289,3 +289,39 @@ fi
 [ "$PATH" = /usr/bin:/bin ] || exit 93
 printf '%s\n' codex-double
 `
+
+func usageMarkerLocations(t *testing.T, mode string) map[string]string {
+	t.Helper()
+	sources := []struct{ template, deployed, omittedIn string }{
+		{usageJobs + "claude-sub.json", "prefix/etc/jobs.json", usageCodex},
+		{usageJobs + "codex-sub.json", "prefix/etc/jobs.json", usageClaude},
+		{usageJobs + "claude-sub/claude-sub-exec.sh", "prefix/libexec/claude-sub-exec.sh", usageCodex},
+		{usageJobs + "codex-sub-settings/config.toml", "codex-config/config.toml", usageClaude},
+		{"agent-runner-serve.sh", "prefix/libexec/agent-runner-serve.sh", ""},
+	}
+	locations := make(map[string]string)
+	for _, src := range sources {
+		if mode == src.omittedIn {
+			continue
+		}
+		for _, marker := range usageMarker.FindAllString(readUsageFile(t, src.template), -1) {
+			locations[marker] = src.deployed
+		}
+	}
+	return locations
+}
+
+func rewriteUsageClaudeRule(t *testing.T, p, good, jobType, before, after string) {
+	t.Helper()
+	var file struct {
+		Jobs map[string]json.RawMessage `json:"jobs"`
+	}
+	if err := json.Unmarshal([]byte(good), &file); err != nil {
+		t.Fatal(err)
+	}
+	job := string(file.Jobs[jobType])
+	if strings.Count(job, before) != 1 {
+		t.Fatalf("%s: 変更する保護規則を一意に特定できない", jobType)
+	}
+	rewriteUsageValue(t, p, good, job, strings.Replace(job, before, after, 1))
+}
