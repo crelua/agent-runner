@@ -24,6 +24,7 @@ trust_level = "untrusted"
 inherit = "none"
 
 [shell_environment_policy.set]
+HOME = "/ABSOLUTE/PATH/TO/CODEX-SUB-HOME"
 PATH = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED/bin:/usr/bin:/bin"
 GIT_CONFIG_NOSYSTEM = "1"
 GIT_CONFIG_GLOBAL = "/dev/null"

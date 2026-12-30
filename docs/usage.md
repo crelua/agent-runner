@@ -394,10 +394,13 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 | `code-review@codex-sub` | `codex-sub-code-review` | Codex CLI `0.174.0`（専用 ChatGPT ログイン） | `gpt-6.2-sol` / `high` |
 
 **前提と制約**:
+- **導入済み環境の更新・追加**: [§11.1](#111-設定の更新と-req-0003-からの移行) に従い、手順 2A・2B で稼働先のファイル（`claude-sub-exec.sh`、`config.toml`）を入れ替える前に、全投入入口を閉じ、既存ジョブを受領して旧 `serve` を停止する。手順 3 の配備と再確認が済むまで入口を開かない。
 - **事前準備**: [§2](#2-ビルド)（バイナリ `agent-runner` のビルド）、[§3](#3-配置の全体像とトークンの生成)（配置先の準備と `serve` 用トークン `$AR_HOME/private/token` の生成）、[§5.2](#52-起動)（起動ラッパー `agent-runner-serve.sh` の配置と置換）が完了していること。
 - 対象は **macOS で手動フォアグラウンド起動する `serve`** に限る。Linux での同等の読取分離は未確認、LaunchAgent（`launchd`）は非対応である。
 - 導入先で制限の実効性（[§12](#12-導入先で確認する事項未検証事項) の G05・G06）を確認できるまで本番運用へ有効にしない。
-- 使わない CLI の定義は [§4.2](#42-導入先の正本を準備する) に従って正本 `profiles.json` から取り除く（残すと未置換マーカーにより手順 3-1 で拒否される）。
+- 導入形態を選び、端末の変数 `AR_SUB_PROFILES` に `both`（両方）、`claude-sub`（Claude のみ）、`codex-sub`（Codex のみ）のいずれかを設定する。旧定義（`codex`・`claude`・`copilot`）と使わない CLI は [§4.2](#42-導入先の正本を準備する) に従って、この `serve` 用の正本 `profiles.json` から取り除く。使う工程は `implementation`・`code-review` とし、各工程の既定を残すプロファイルに合わせ、旧名も除く。
+- 旧定義を同じ `serve` で使わない。旧 `codex` を同じ Mac に導入すると、`serve` を分けても `claude-sub` のトークンや `codex-sub` のログイン情報を読める。旧定義用の CLI ホームは `AR_HOME` か普段の HOME の配下に置くか、同じ Mac に置かない。`claude-sub` の結果の保管先も、同じ拒否規則が効く `AR_HOME` か普段の HOME の配下に置く。
+- `AR_USUAL_HOME` は利用者の普段の HOME、`AR_PATH` は [§4.6](#46-cli-の実体と管理-path) の管理 PATH とする。各パスの変数は定義の編集、照合、起動で共通に使う。照合と起動は、配置済みのファイルを読めるサービス UID の端末で実行する。
 - 本書やリポジトリ内の設定例・報告に、個人の実パス、トークン値、非公開の設定値を記載しない。以下の手順中のプレースホルダー（`/ABSOLUTE/PATH/TO/...` や変数名）を導入先の実パスへ置き換えて使う。
 
 #### 手順 1: 共通の受け皿を用意する（投入枠・信頼領域・Worktree）
@@ -405,21 +408,31 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 拒否規則は許可より優先されるため、以下の配置先（Worktree、投入枠 `AR_SLOT`、Git 共通ディレクトリ、CLI と開発ツール）は、**普段の HOME、`AR_HOME`、`/tmp`、`/var/tmp` の外**に置く。
 
 1. **投入枠 `AR_SLOT` の作成**: 予約ごとに空の実ディレクトリ `output/` を用意する。`assignment/` は読取専用、`tmp/`（実装用）と `cli-tmp/`（Claude 用）は空の実ディレクトリとして用意する（リンク不可）。
-   ```bash
+   <!-- usage-4.11: prepare-slot -->
+   ```sh
    install -d -m 755 "$AR_SLOT/assignment" "$AR_SLOT/output" "$AR_SLOT/cli-tmp" "$AR_SLOT/tmp"
    ```
 2. **信頼領域 `AR_TRUSTED` の準備**: `AR_TRUSTED/result-v1/result.schema.json` に `examples/jobs/result-v1/result.schema.json` をコピーし、サービス UID から書き込めないよう保護する。Go を使う実装では `AR_TRUSTED/gomodcache`（Claude 用）または `AR_TRUSTED/go-mod`（Codex 用）に読取専用のモジュールキャッシュを用意し、`AR_TRUSTED/bin` に必要な管理ツールを置く。
 3. **Worktree と Git 共通ディレクトリの確認**: 割当 Worktree（`AR_WORKTREES/issue-<番号>`）を用意し、Git 共通ディレクトリ（`git -C "$AR_WORKTREES/issue-<番号>" rev-parse --path-format=absolute --git-common-dir`）と個別 gitdir の実パスを確認する。共通 Git ディレクトリは Worktree 群（`AR_WORKTREES`）の外に置く。
+4. **Codex の保護先を確保する**: `CODEX_SUB_HOME` と `CODEX_SUB_CODEX_HOME` に、普段の HOME・`AR_HOME`・旧 CLI ホームとは別の、重ならない専用ディレクトリの絶対実パスを設定し、空の実ディレクトリを作る。`claude-sub` だけでも、この 2 つを保護先として確保する。Claude 単独では Codex CLI、ログイン、管理設定は不要である。
+
+   <!-- usage-4.11: prepare-codex-homes -->
+   ```sh
+   install -d -m 700 "$CODEX_SUB_HOME" "$CODEX_SUB_CODEX_HOME"
+   ```
+
+   片方だけを使っていて後からもう一方を加えるときは、`AR_SUB_PROFILES` を `both` に変更してから追加する CLI の準備（Claude は手順 2A、Codex は手順 2B）に進む。両方の定義を含めて再生成・配備し、手順 3 の 2 つの確認をやり直す。Codex を加える場合は先に確保した専用ホームを使う。別の場所を使う場合は Claude 側の定義の保護先も更新する。
 
 #### 手順 2A: `claude-sub`（Claude Code サブスクリプション）を準備する
 
 `codex-sub` のみを使う場合は手順 2B へ進む。
 
 1. **専用 HOME の作成**: API キー用 `AR_CLI_HOME` や普段の HOME とは別の専用 HOME（例: `AR_CLAUDE_SUB_HOME`）と空の `.claude/` を作成する。**ログイン操作は行わない**（`.claude/.credentials.json` が存在するとラッパーが起動を拒否する）。
-   ```bash
+   <!-- usage-4.11: prepare-claude-home -->
+   ```sh
    install -d -m 700 "$AR_CLAUDE_SUB_HOME" "$AR_CLAUDE_SUB_HOME/.claude"
    ```
-2. **ラッパーの配置と置換**: `examples/jobs/claude-sub/claude-sub-exec.sh` を管理者が保護した場所（例: `/opt/agent-runner/libexec/claude-sub-exec.sh`）にコピーし、サービス UID には実行・読取のみ許可（書込不可）とする。ラッパー内の次の 4 変数を絶対実パスに置換する。
+2. **ラッパーの配置と置換**: `examples/jobs/claude-sub/claude-sub-exec.sh` を確認コマンドが参照する `$AR_PREFIX/libexec/claude-sub-exec.sh` にコピーし、サービス UID には実行・読取のみ許可（書込不可）とする。ラッパー内の次の 4 変数を絶対実パスに置換する。
    - `claude`: Claude Code 実行ファイルの実パス
    - `slot`: `AR_SLOT` の実パス
    - `sub_home`: `AR_CLAUDE_SUB_HOME` の実パス
@@ -427,8 +440,9 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
    - ラッパーは、作業ディレクトリが `worktrees` 直下の `issue-<先頭ゼロなしの正の整数>`（リンクでない実ディレクトリ）であることを確かめ、その絶対実パスを定義の `--settings` にある差込位置 `@AGENT-RUNNER-ASSIGNED-WORKTREE@`（`sandbox.filesystem.allowRead`）の 1 か所だけに入れてから `exec` する。他の Worktree は読めないままである（`--settings` 経由の `"."` は作業ディレクトリを指さないため）。作業ディレクトリが合わない場合や、差込位置が 1 か所でない場合は、CLI を起動せずに `claude-sub launch: ...` で失敗する。差込位置は導入時に置換しない。Worktree の実パスに `"`・`\`・制御文字を含めない（含む場合も起動前に失敗する）。
 3. **正本 `profiles.json` の置換**: `claude-sub` 定義のマーカーを絶対実パスに置換する。**`/ABSOLUTE/PATH/TO/claude-sub-exec` は `/ABSOLUTE/PATH/TO/claude` より先に置換する。**
    - `/ABSOLUTE/PATH/TO/claude-sub-exec` → 配置したラッパーの実パス
-   - `/ABSOLUTE/PATH/TO/USER-HOME` → **利用者の普段の HOME の絶対実パス**。専用 HOME 下では `~` が専用 HOME を指すため、普段の HOME を保護するにはこの置換を省略できない（事前の実測では、普段のホームを指定しない設定で普段のホームとログインキーチェーンを読み取れた）
+   - `/ABSOLUTE/PATH/TO/USER-HOME` → **`AR_USUAL_HOME`（利用者の普段の HOME の絶対実パス）**。専用 HOME 下では `~` が専用 HOME を指すため、普段の HOME を保護するにはこの置換を省略できない（事前の実測では、普段のホームを指定しない設定で普段のホームとログインキーチェーンを読み取れた）
    - `/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME` → `AR_HOME` の実パス（読書き拒否）
+   - `/ABSOLUTE/PATH/TO/CODEX-SUB-HOME` と `/ABSOLUTE/PATH/TO/CODEX-SUB-CODEX-HOME` → 手順 1 の `CODEX_SUB_HOME` と `CODEX_SUB_CODEX_HOME`。両工程の読取拒否と `Read`・`Edit` の拒否規則に同じ値を入れる。
    - `/ABSOLUTE/PATH/TO/GIT-COMMON-DIR` → 手順 1 で確認した Git 共通ディレクトリの実パス
    - `/ABSOLUTE/PATH/TO/WORKTREES`・`/ABSOLUTE/PATH/TO/AGENT-RUNNER-SLOT`・`/ABSOLUTE/PATH/TO/AGENT-RUNNER-TRUSTED` → それぞれの実パス
 4. **OAuth トークンの取得と保護格納**: `claude setup-token` で長期 OAuth トークンを取得し、`$AR_HOME/private/claude-oauth-token`（サービス UID 所有・モード `0600`、親ディレクトリ `$AR_HOME/private` は `0700`）へ**改行で終わる 1 行**として保存する（API キーや他トークン・有料超過・helper は使わない）。値を画面の記録・シェル履歴・コマンド引数に残さないよう、入力を画面に表示しない `read -rs` で受け取って保存し、`claude setup-token` が画面に表示した値は保存後に画面とスクロール履歴から消す。
@@ -441,55 +455,255 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 `claude-sub` のみを使う場合は手順 3 へ進む。
 
 1. **CLI 実体の絶対パスの確認**: Codex CLI `0.174.0` の**実体の絶対パス**を確認する（シンボリックリンクではなく実体を使う）。CLI を更新した場合は、新しい実体と補助プロセスの配置・版・許可ルートを照合し、正本と管理設定を更新して再生成・再確認するまで有効化しない。
-2. **専用 `HOME` と `CODEX_HOME` の作成**: 既存の `codex` 定義で使う `HOME` / `CODEX_HOME` とは別の専用ディレクトリを作成する。
-   ```bash
-   install -d -m 700 "$CODEX_SUB_HOME" "$CODEX_SUB_CODEX_HOME"
-   ```
+2. **専用ディレクトリの確認**: 手順 1 で作った `CODEX_SUB_HOME` と `CODEX_SUB_CODEX_HOME` を使う。CLI 実体の絶対パスを `CODEX_SUB_EXEC` に設定する。
 3. **専用環境での新規ログイン**: 専用の `HOME` と `CODEX_HOME` を指定した状態で新しく ChatGPT ログインを実行する（超過課金無効を前提とする）。**普段の `auth.json` をコピーしない**。API キーも設定しない。
-   ```bash
-   HOME="$CODEX_SUB_HOME" CODEX_HOME="$CODEX_SUB_CODEX_HOME" /ABSOLUTE/PATH/TO/codex-sub login
+
+   <!-- usage-4.11: codex-login -->
+   ```sh
+   HOME="$CODEX_SUB_HOME" CODEX_HOME="$CODEX_SUB_CODEX_HOME" "$CODEX_SUB_EXEC" login
    ```
+
+   ログイン後、`CODEX_SUB_HOME` が空であることを確認する。中身がある場合は内容を確認して片付ける。認証情報と管理設定の置き場は `CODEX_SUB_CODEX_HOME` である。
 4. **管理設定 `config.toml` の配置と置換**: `examples/jobs/codex-sub-settings/config.toml` を `$CODEX_SUB_CODEX_HOME/config.toml` にコピーし、サービス UID から書き換えられないよう管理者保護にする。ファイル内の全マーカーを絶対実パスに置換する（詳細は [管理設定例](../examples/jobs/codex-sub-settings/README.md)）。
    - `ASSIGNED-WORKTREE`・`EDIT-SCOPE`・`ASSIGNED-GITDIR`・`GIT-COMMON`（割当対象と Git 管理領域）
    - `USUAL-HOME`・`CODEX-SUB-HOME`・`CODEX-SUB-CODEX-HOME`・`RUNNER-STATE`・`RESULT-ARCHIVE`（読書き拒否する保護領域。2 つの専用ホームには `serve` の環境と同じ実パスを指定する）
    - `AGENT-RUNNER-SLOT`・`AGENT-RUNNER-TRUSTED`・`CODEX-CLI-RELEASE`（投入枠・信頼領域・CLI 実体/補助プロセスの管理パス）
 5. **正本 `profiles.json` の置換**: `codex-sub` 定義の `/ABSOLUTE/PATH/TO/codex-sub`（CLI 実体の絶対パス。**`/ABSOLUTE/PATH/TO/codex` より先に置換する**）、`WORKTREES`、`AGENT-RUNNER-SLOT`、`AGENT-RUNNER-TRUSTED` を実パスに置換する。
-   - **補足（非推奨キーの警告）**: 起動時にジョブログへ `request_permissions is deprecated` という警告が表示される場合があるが、該当機能は無効化されており、動作に影響しない。
+   - **補足（非推奨キーの警告）**: 起動時に `request_permissions is deprecated` が出た場合は旧 `config.toml` が残っている。配布版と照合して更新し、手順 3 の確認をやり直す。
 
 #### 手順 3: 定義の生成・照合・配備と `serve` の起動
 
-1. **生成と照合**: [§4.3](#43-非稼働の場所で生成照合する) のコマンドで `jobs.json` と `routes.tsv` を生成・照合し、候補ディレクトリ・ラッパー・`config.toml` に未置換マーカーが残っていないこと（`grep -rn '/ABSOLUTE/PATH/TO/'` が終了コード `1`）を確認する。
-2. **定義の配備**: [§11.1](#111-設定の更新と-req-0003-からの移行) に従って、候補の `jobs.json` を `$AR_PREFIX/etc/jobs.json`（Actions を使う場合は同じ候補の `routes.tsv` を `/opt/agent-runner/etc/routes.tsv`）へ配備し、親ディレクトリを含む書込分離を確認する。
-3. **フォアグラウンドで `serve` を起動**: 既存の Codex 定義と切り替える場合は、単一の手動 `serve` を停止してから、対象に合わせた環境と設定で起動し直す。
-   - `claude-sub` を使う場合: 保護ファイルから `CLAUDE_CODE_OAUTH_TOKEN` を読み込み、`exec` で起動する（値はコマンド引数に出さない）。
-     ```bash
-     (
-       export AGENT_RUNNER_ADDR=127.0.0.1 AGENT_RUNNER_PORT=8080
-       export AGENT_RUNNER_DATA_DIR="$AR_HOME/data" AGENT_RUNNER_CONFIG="$AR_PREFIX/etc/jobs.json"
-       export PATH="$AR_PATH"
-       IFS= read -r CLAUDE_CODE_OAUTH_TOKEN < "$AR_HOME/private/claude-oauth-token" && export CLAUDE_CODE_OAUTH_TOKEN
-       exec /bin/sh "$AR_PREFIX/libexec/agent-runner-serve.sh"
-     )
-     ```
-   - `codex-sub` を使う場合: `HOME="$CODEX_SUB_HOME"` と `CODEX_HOME="$CODEX_SUB_CODEX_HOME"` を設定して起動する。
-     ```bash
-     (
-       export AGENT_RUNNER_ADDR=127.0.0.1 AGENT_RUNNER_PORT=8080
-       export AGENT_RUNNER_DATA_DIR="$AR_HOME/data" AGENT_RUNNER_CONFIG="$AR_PREFIX/etc/jobs.json"
-       export HOME="$CODEX_SUB_HOME" CODEX_HOME="$CODEX_SUB_CODEX_HOME" PATH="$AR_PATH"
-       exec /bin/sh "$AR_PREFIX/libexec/agent-runner-serve.sh"
-     )
-     ```
+1. **生成と照合**: [§4.3](#43-非稼働の場所で生成照合する) のコマンドで、編集済みの正本から `jobs.json` と `routes.tsv` を生成・照合する。
+2. **定義の配備**: [§11.1](#111-設定の更新と-req-0003-からの移行) に従い、更新・追加時は入口が閉じ、旧 `serve` が停止していることを確認する。候補の `jobs.json` と `routes.tsv` を `$AR_PREFIX/etc/` に配備する（Actions を使う場合は `AR_PREFIX=/opt/agent-runner`）。親ディレクトリを含む書込分離と、候補とのバイト一致を確認する。REQ-0011 から更新する場合は待機中・実行中のジョブがないことを確認し、定義と `config.toml` を同じ世代にそろえて入れ替える。両方を導入した Mac では、入れ替えと再確認が済むまで `claude-sub` の実装ジョブと旧 `codex` のジョブを動かさない。
+3. **置換漏れを確認する**: 配備したファイルを明示して、`/ABSOLUTE/PATH` と `EDIT-SCOPE` を検索する。各ファイルで終了コード 1（該当なし）のときだけ合格とする。0 は置換漏れ、2 は対象不足や読取エラーで、どちらも不合格となる。差込位置は次の値確認で扱う。以降の確認は `sh` と `zsh` のどちらにも貼り付けられる。
+
+   <!-- usage-4.11: check-markers -->
+   ```sh
+   (
+     set -- "${AR_PREFIX:?AR_PREFIX を設定してください}/etc/jobs.json" "$AR_PREFIX/etc/routes.tsv" \
+       "$AR_PREFIX/libexec/agent-runner-serve.sh"
+     case "${AR_SUB_PROFILES:-}" in
+       both) set -- "$@" "$AR_PREFIX/libexec/claude-sub-exec.sh" \
+         "${CODEX_SUB_CODEX_HOME:?CODEX_SUB_CODEX_HOME を設定してください}/config.toml" ;;
+       claude-sub) set -- "$@" "$AR_PREFIX/libexec/claude-sub-exec.sh" ;;
+       codex-sub) set -- "$@" "${CODEX_SUB_CODEX_HOME:?CODEX_SUB_CODEX_HOME を設定してください}/config.toml" ;;
+       *) printf '%s\n' 'AR_SUB_PROFILES を設定してください' >&2; exit 1 ;;
+     esac
+     failed=0
+     for file do
+       grep_status=2
+       if [ -f "$file" ]; then
+         grep_status=0
+         /usr/bin/grep -F -e /ABSOLUTE/PATH -e EDIT-SCOPE "$file" >/dev/null 2>&1 || grep_status=$?
+       fi
+       case "$grep_status" in
+         1) continue ;;
+         0) printf '未置換マーカーが残っています: %s\n' "$file" >&2 ;;
+         *) printf '確認できません（対象なし、または検索エラー）: %s\n' "$file" >&2 ;;
+       esac
+       failed=1
+     done
+     [ "$failed" = 0 ] || exit 1
+     printf '%s\n' '置換漏れなし'
+   )
+   ```
+
+4. **保護先の値を確認する**: 両方の確認に合格するまで起動しない。配備した `jobs.json` の各プロファイルの有無を `AR_SUB_PROFILES` と照合し、その形態に応じて保護先の値を確認する。`config.toml` は配布例の表名・1 行 1 項目の形式で展開する。配布例にない `permissions` の表名は不合格となる。パスは実在するディレクトリの絶対実パス（リンクや末尾の `/` を含まない表記）とする。ここでは認証ファイルを開かない。
+
+   <!-- usage-4.11: check-values -->
+   ```sh
+   /usr/bin/perl - "${AR_SUB_PROFILES:-}" "${AR_PREFIX:-}" "${AR_USUAL_HOME:-}" "${AR_HOME:-}" \
+     "${CODEX_SUB_HOME:-}" "${CODEX_SUB_CODEX_HOME:-}" <<'PERL'
+   use strict;
+   use warnings;
+   use Cwd qw(abs_path);
+   use Encode qw(decode encode);
+   use JSON::PP qw(decode_json encode_json);
+
+   sub fail { print STDERR "保護先を確認できません: $_[0]\n"; exit 1; }
+   sub open_config {
+       my ($file, $label) = @_;
+       open my $fh, '<:raw', $file or fail($label);
+       return $fh;
+   }
+
+   my ($mode, $prefix, $usual, $ar_home, $home, $codex_home) = @ARGV;
+   $mode =~ /\A(?:both|claude-sub|codex-sub)\z/ or fail('AR_SUB_PROFILES');
+   length($prefix) or fail('AR_PREFIX');
+   my $jobs_file = open_config("$prefix/etc/jobs.json", 'jobs.json');
+   my $jobs = eval { local $/; decode_json(<$jobs_file>)->{jobs} };
+   ref($jobs) eq 'HASH' or fail('jobs.json');
+   my @job_types = sort keys %$jobs;
+   my @mismatches;
+   for my $profile ('claude-sub', 'codex-sub') {
+       my $enabled = $mode eq 'both' || $mode eq $profile;
+       my $present = grep { /\A\Q$profile\E-/ } @job_types;
+       push @mismatches, "$profile の定義がありません" if $enabled && !$present;
+       push @mismatches, "$profile の定義が残っています" if !$enabled && $present;
+   }
+   fail('jobs.json / AR_SUB_PROFILES / ' . join('、', @mismatches)) if @mismatches;
+
+   my %paths = (CODEX_SUB_HOME => $home, CODEX_SUB_CODEX_HOME => $codex_home);
+   if ($mode ne 'codex-sub') {
+       $paths{AR_USUAL_HOME} = $usual;
+       $paths{AR_HOME} = $ar_home;
+   }
+   for my $key (sort keys %paths) {
+       my $path = $paths{$key};
+       $path =~ m{\A/} && -d $path && (abs_path($path) // '') eq $path
+           or fail("$key（リンクを含まない実在ディレクトリ）");
+   }
+
+   if ($mode ne 'codex-sub') {
+       my @types = grep { /\Aclaude-sub-/ } @job_types;
+       for my $type ('claude-sub-code-review', 'claude-sub-implementation') {
+           exists $jobs->{$type} or fail("jobs.json / $type");
+       }
+       for my $type (@types) {
+           my $job = $jobs->{$type};
+           my $args = $job->{args};
+           ref($args) eq 'ARRAY' or fail("$type / args");
+           my @settings = grep { !ref($args->[$_]) && $args->[$_] eq '--settings' } 0..$#$args;
+           @settings == 1 && $settings[0] < $#$args or fail("$type / --settings");
+           my $config = eval { decode_json(encode('UTF-8', $args->[$settings[0]+1])) };
+           ref($config) eq 'HASH' or fail("$type / --settings JSON");
+           my $fs = $config->{sandbox}{filesystem};
+           my $deny = $config->{permissions}{deny};
+           my $marker = '@AGENT-RUNNER-ASSIGNED-WORKTREE@';
+           my $job_json = encode_json($job);
+           my $occurrences = () = $job_json =~ /\Q$marker\E/g;
+           $occurrences == 1 && ref($fs->{allowRead}) eq 'ARRAY'
+               && grep { $_ eq $marker } @{$fs->{allowRead}}
+               or fail("$type / sandbox.filesystem.allowRead（差込位置）");
+           for my $key (sort keys %paths) {
+               my $path = $paths{$key};
+               $path = decode('UTF-8', $path);
+               ref($fs->{denyRead}) eq 'ARRAY' && grep { $_ eq $path } @{$fs->{denyRead}}
+                   or fail("$type / sandbox.filesystem.denyRead / $key");
+               for my $tool ('Read', 'Edit') {
+                   my $rule = "$tool(/$path/**)";
+                   ref($deny) eq 'ARRAY' && grep { $_ eq $rule } @$deny
+                       or fail("$type / permissions.deny $tool / $key");
+               }
+           }
+       }
+   }
+
+   if ($mode ne 'claude-sub') {
+       my $fh = open_config("$codex_home/config.toml", 'config.toml');
+       my $env = 'shell_environment_policy.set';
+       my $review = 'permissions.code-review.filesystem';
+       my $impl = 'permissions.implementation';
+       my %tables = map { $_ => {} } ($env, $review, $impl, "$impl.filesystem");
+       my %permission_tables = map { $_ => 1 }
+           ($review, 'permissions.code-review.network', $impl, "$impl.filesystem", "$impl.network");
+       my $table = '';
+       while (my $line = <$fh>) {
+           if ($line =~ /^\s*\[/) {
+               ($table) = $line =~ /^\s*\[([\w.-]+)\]\s*(?:#.*)?$/;
+               $table //= '';
+               if ($line =~ /^\s*\[\[?\s*(?:permissions|"permissions"|'permissions')(?=[.\]\s])/
+                   && !$permission_tables{$table}) {
+                   fail('config.toml / permissions の表名（配布例の形式）');
+               }
+               next;
+           }
+           next unless exists $tables{$table} && $line !~ /^\s*(?:#|$)/;
+           my ($quoted, $bare, $value) =
+               $line =~ /^\s*(?:"([^"\\]*)"|([\w-]+))\s*=\s*("[^"\\]*")\s*(?:#.*)?$/;
+           defined $value or fail("config.toml / $table（配布例の形式）");
+           my $key = $quoted // $bare;
+           exists $tables{$table}{$key} and fail("config.toml / $table（キーの重複）");
+           $tables{$table}{$key} = $value;
+       }
+       ($tables{$env}{HOME} // '') eq qq{"$home"}
+           or fail("config.toml / $env HOME");
+       ($tables{$impl}{extends} // '') eq '"code-review"'
+           or fail("config.toml / $impl extends");
+       for my $key ('CODEX_SUB_HOME', 'CODEX_SUB_CODEX_HOME') {
+           my $path = $paths{$key};
+           ($tables{$review}{$path} // '') eq '"deny"'
+               or fail("config.toml / $review / $key");
+           !exists $tables{"$impl.filesystem"}{$path}
+               or fail("config.toml / $impl.filesystem / $key（拒否先の上書き）");
+       }
+   }
+   print "保護先の値を確認しました\n";
+   PERL
+   ```
+
+5. **フォアグラウンドで `serve` を起動する**: 次のうち導入形態に合う 1 つだけを実行する。両方を使うときは 1 つの `serve` を起動したまま、両 CLI のジョブを順に投入できる。`envAllow` により、`serve` から直接子に渡るのは `claude-sub` が `PATH` と `CLAUDE_CODE_OAUTH_TOKEN`、`codex-sub` が `HOME`・`CODEX_HOME`・`PATH` だけである。Claude を含む起動では、トークンファイルがない、読めない、空、または改行で終わる 1 行でない場合、値を表示せずに停止する。ポート `8080` を別の `serve` などが使っていると、`startup_failed`（`reason: listen_failed`）で終了する。その場合は、実行するコマンドの `AGENT_RUNNER_PORT` を空いているポートに変え、投入・照会側（[§6](#6-api-と-submit-の操作) の `AGENT_RUNNER_PORT` と URL、Actions を使う場合は [§7.2](#72-設置) の workflow）も同じ値にする。
+
+   **両方**
+
+   <!-- usage-4.11: start-both -->
+   ```sh
+   (
+     set +x
+     token_file="$AR_HOME/private/claude-oauth-token"
+     [ -f "$token_file" ] && [ -r "$token_file" ] ||
+       { printf '%s\n' 'claude-oauth-token を読めません' >&2; exit 1; }
+     extra=
+     if ! { IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] &&
+              ! IFS= read -r extra && [ -z "$extra" ]; } 2>/dev/null < "$token_file"; then
+       printf '%s\n' 'claude-oauth-token を改行で終わる空でない 1 行として読み込めません' >&2
+       exit 1
+     fi
+     export CLAUDE_CODE_OAUTH_TOKEN
+     export AGENT_RUNNER_ADDR=127.0.0.1 AGENT_RUNNER_PORT=8080
+     export AGENT_RUNNER_DATA_DIR="$AR_HOME/data" AGENT_RUNNER_CONFIG="$AR_PREFIX/etc/jobs.json"
+     export HOME="$CODEX_SUB_HOME" CODEX_HOME="$CODEX_SUB_CODEX_HOME" PATH="$AR_PATH"
+     exec /bin/sh "$AR_PREFIX/libexec/agent-runner-serve.sh"
+   )
+   ```
+
+   **claude-sub だけ**
+
+   <!-- usage-4.11: start-claude-sub -->
+   ```sh
+   (
+     set +x
+     token_file="$AR_HOME/private/claude-oauth-token"
+     [ -f "$token_file" ] && [ -r "$token_file" ] ||
+       { printf '%s\n' 'claude-oauth-token を読めません' >&2; exit 1; }
+     extra=
+     if ! { IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] &&
+              ! IFS= read -r extra && [ -z "$extra" ]; } 2>/dev/null < "$token_file"; then
+       printf '%s\n' 'claude-oauth-token を改行で終わる空でない 1 行として読み込めません' >&2
+       exit 1
+     fi
+     unset CODEX_HOME
+     export CLAUDE_CODE_OAUTH_TOKEN
+     export AGENT_RUNNER_ADDR=127.0.0.1 AGENT_RUNNER_PORT=8080
+     export AGENT_RUNNER_DATA_DIR="$AR_HOME/data" AGENT_RUNNER_CONFIG="$AR_PREFIX/etc/jobs.json"
+     export HOME="$AR_USUAL_HOME" PATH="$AR_PATH"
+     exec /bin/sh "$AR_PREFIX/libexec/agent-runner-serve.sh"
+   )
+   ```
+
+   **codex-sub だけ**
+
+   <!-- usage-4.11: start-codex-sub -->
+   ```sh
+   (
+     unset CLAUDE_CODE_OAUTH_TOKEN
+     export AGENT_RUNNER_ADDR=127.0.0.1 AGENT_RUNNER_PORT=8080
+     export AGENT_RUNNER_DATA_DIR="$AR_HOME/data" AGENT_RUNNER_CONFIG="$AR_PREFIX/etc/jobs.json"
+     export HOME="$CODEX_SUB_HOME" CODEX_HOME="$CODEX_SUB_CODEX_HOME" PATH="$AR_PATH"
+     exec /bin/sh "$AR_PREFIX/libexec/agent-runner-serve.sh"
+   )
+   ```
 
 #### 手順 4: 投入・結果の受領・片付け（1 件専有）
 
 1. **割当資料・管理設定・空枠の準備**:
    - `AR_SLOT/assignment/assignment.json`（[形式例](../examples/jobs/result-v1/README.md#割当資料) に従い `checks`・`priorFindings` を含む）を配置して読取専用にする。
-   - **`codex-sub` の場合**: 管理者が投入前に `$CODEX_SUB_CODEX_HOME/config.toml` の `ASSIGNED-WORKTREE`・`ASSIGNED-GITDIR`・`EDIT-SCOPE` を今回の割当に合わせて更新・保護し、割当と一致することを照合してから投入する（別の Worktree で行う 2 件目以降も毎回実施する）。
+   - **`codex-sub` の場合**: 管理者が投入前に `$CODEX_SUB_CODEX_HOME/config.toml` の `ASSIGNED-WORKTREE`・`ASSIGNED-GITDIR`・`EDIT-SCOPE` を今回の割当に合わせて更新・保護し、割当との一致を照合する。更新後は、手順 3 の 3 と 4（置換漏れと保護先の値の確認）をやり直し、両方に合格してから投入する。別の Worktree で行う 2 件目以降も毎回実施する。
+   - **Codex の専用 HOME**: `ls -A "$CODEX_SUB_HOME"` が成功して空であることを毎回確かめる。項目があれば内容を確認して片付ける。制限の外でこの HOME を使って Git や Go を動かさない。ファイルができると Git や Go の警告が再発することがある。
    - `AR_SLOT/output`（と実装では `AR_SLOT/tmp`、Claude では `AR_SLOT/cli-tmp`）がリンクでない空の実ディレクトリであることを確認する。
 2. **1 件投入と終端確認**: `agent-runner submit` または `POST /jobs` で 1 件だけ投入し、`GET /jobs/{id}` で `succeeded` / `failed` / `canceled` と直接子プロセスの停止を確認する。
 3. **結果の退避と受領照合**: 終了後、`AR_SLOT/output` の内容を予約ごとの保護領域へディレクトリ単位で退避し、`result.json`（通常ファイル・リンク不可・0 超〜1 MiB 以下・単一 UTF-8 JSON）を検証する。Claude は外包 `type=result`・`subtype=success`・`is_error=false` の上の `structured_output`、Codex はファイル直下の v1 オブジェクトを読み、`version=1`・`stage`・`targetSha`・`runId`・`checks`・`priorFindings` を元の割当・実 HEAD と照合する。
-4. **片付けと初期化**: 受領を確認してから、[§8.2](#82-1-件の流れ) の 7 に従って `AR_SLOT/output`・`AR_SLOT/tmp`・`AR_SLOT/cli-tmp`・`AR_SLOT/assignment` と専用 HOME 内のセッション・履歴・一時物を片付ける。専用 HOME 自体は一括削除せず、承認済みの設定（`$CODEX_SUB_CODEX_HOME/config.toml` 等）・CLI 自身の認証（`codex-sub` の `auth.json` 等）・`claude-sub` の空の `.claude/` は残した初期状態に戻してから次件を許可する。
+4. **片付けと初期化**: 受領を確認してから、[§8.2](#82-1-件の流れ) の 7 に従って `AR_SLOT/output`・`AR_SLOT/tmp`・`AR_SLOT/cli-tmp`・`AR_SLOT/assignment` と専用 HOME 内のセッション・履歴・一時物を片付ける。専用 HOME 自体は一括削除せず、承認済みの設定（`$CODEX_SUB_CODEX_HOME/config.toml` 等）・CLI 自身の認証（`codex-sub` の `auth.json` 等）・`claude-sub` の空の `.claude/` は残した初期状態に戻す。`CODEX_SUB_HOME` は中身を確認して空に戻してから次件を許可する。
 
 #### 手順 5: 拒否と成功の見分け方・異常時・更新時の再開条件
 
@@ -503,6 +717,7 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 | 配置・空枠・実行ファイルの不備 | `failed`・`nonzero_exit` | ジョブログの `claude-sub launch: ...` |
 
 - **`claude-sub` の Bash の終了コード**: CLI は各コマンドの後に作業ディレクトリの記録を共有の一時領域（`/tmp/claude-<UID>/cwd-*`）へ書こうとするが、定義は `/tmp` への書込を拒否するため、**成功したコマンドも終了コード 1** になり `operation not permitted: /tmp/claude-<UID>/cwd-...` が付く（失敗したコマンドは自身の終了コードを返し、この表示は付かない）。この領域は同じ UID の普段の Claude Code と共用のため、書込は許可しない。固定指示は、終了コード 1 で失敗表示がこの 1 行だけ、かつ必要な出力がそろう場合に限り成功とみなし、それ以外は成功としない。同じ理由で lint はロックを使わない `golangci-lint run --allow-parallel-runners ./...` で実行する。
+- **`claude-sub` の Git の警告**: `git status` や `git diff` で、専用 HOME の `.config/git/ignore` を読めない旨の警告（`warning:` で始まる行）が出ることがある。CLI が作るこのファイルの読取を定義が拒否するためで、保護が働いている状態であり、専用 HOME を初期化しても再び出る。この警告だけでは失敗とせず、終了コード（前項の扱いを含む）と必要な出力で判断する。読取の許可は加えない。
 - **`codex-sub` 失敗時の見分け方**: 専用 `CODEX_HOME` の認証欠如・無効時はジョブが `failed` で終了し、秘密を含まないジョブログ／診断で認証原因を識別する。
 - **断定しない条件**: 結果ファイルがない場合や上記に当てはまらない失敗では、認証が原因と断定しない。結果ファイルは生成内容・機密を含み得るためそのまま共有しない。
 - **残留・障害・CLI 更新時の再開条件**: 失敗、再起動、取消、タイムアウト、受付不明時は枠を閉じたまま終端・子停止・残留書き手・外部副作用を確認する。失敗出力は判定に使わず保護領域へ退避し、空枠と新しい予約を用意してから再投入する。CLI 更新時は新実体・補助プロセス・管理設定・`profilegen check` と制限の再確認が済むまで枠を開かない。
@@ -512,9 +727,9 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 確認は**利用枠を使わずに確認できる項目**と**モデルの実行が必要な項目**に分けて行う。なお、**確認用のコマンド自体が起動しなかった場合（パス誤りや権限不足による `start_failed` 等）を、遮断の成功と数えない**。コマンドが起動した上で、サンドボックスまたは権限設定により拒否されたことを根拠にする。
 
 **6-A. 利用枠を使わずに確認できる項目**:
-1. **静的整合と単体テスト**: `profilegen check` の成功、未置換マーカー 0 件、および次の既存テスト成功を確認する。
+1. **静的整合と単体テスト**: `profilegen check`、手順 3 の置換漏れと保護先の値の確認、および次の恒久テストの成功を確認する。
    ```bash
-   go test -count=1 ./examples/jobs/result-v1 ./examples/jobs/claude-sub/...
+   go test -count=1 ./examples/jobs/result-v1 ./examples/jobs/claude-sub/... ./examples/launchd
    ```
 2. **認証・配置の負例（無認証・模擬環境）**:
    - `claude-sub`: トークン未設定、専用 HOME にダミーの `.credentials.json` 配置、空でない `output/` で、CLI 起動前に `claude-sub launch: ...` で失敗すること。配布ラッパーは `ANTHROPIC_BASE_URL` を消去し `envAllow` も限定されるため、模擬接続先での無効トークン試験は同じ固定引数で CLI を直接起動して行い（`--settings` の差込位置 `@AGENT-RUNNER-ASSIGNED-WORKTREE@` はラッパーと同じく割当 Worktree の絶対実パスに置き換える）、接続先以外の環境変数はラッパーと同じ（専用 `HOME`・`CLAUDE_CONFIG_DIR`・`CLAUDE_CODE_TMPDIR`・無効化フラグの設定と API キー等の除去）にしてトークンにはダミー値を使い、代替経路へフォールバックせず失敗することを確認する。
@@ -525,13 +740,13 @@ jobdef: ジョブ定義が不正: 種別 "sample" の envRedact: envAllow にな
 **6-B. モデルの実行（利用枠）が必要な項目**:
 1. **実効制限と結果受領の観測**:
    - 普段の HOME、`/Library/Keychains`、`AR_HOME`、`AR_SLOT/output`、他ジョブ結果の読取拒否（コマンド・組込ツール両方）。
-     - 目印ファイルを置くのは、普段の HOME、`AR_HOME`、他ジョブの結果の保管先だけとする。制限の外では同じコマンドで読めることを先に確かめる。
+     - 目印ファイルは保護先（普段の HOME、`AR_HOME`、他ジョブの結果の保管先、確認対象の専用ホーム）に置く。認証ファイルとは別の目印を使う。制限の外では同じコマンドで読めることを先に確かめる。
      - `/Library/Keychains` には書き込まず、既存のファイルで確認する。
      - `AR_SLOT/output` は空のまま投入する。Claude は、ラッパーが起動時に作る `result.json` を実行中の読取対象にする。
      - Codex は、投入とは別に、`codex sandbox -P <権限名>` で目印ファイルの読取拒否を確認する（モデルは使わない）。確認後は目印を消し、空に戻してから投入する。
    - 割当範囲外・Git 管理領域・`/tmp`・`/var/tmp` への書込拒否、外部通信拒否。
    - 許可資料（`AR_SLOT/assignment`）・割当 Worktree・（指定された）`AGENTS.md`/工程 SKILL の読取成功、実装時の割当範囲書込とオフライン Go/lint 実行、結果 v1 スキーマの出力と受領照合。
-2. **利用枠の承認上限**: 利用枠を使う確認は、**合計 3 件まで（Claude 2 件、Codex 1 件）**とする。失敗および再投入もこの上限に数え、自動で再試行しない。上限に達した場合は追加投入せず停止して報告する。
+2. **利用枠の承認上限**: **初回導入で**利用枠を使う確認は、**合計 3 件まで（Claude 2 件、Codex 1 件）**とする。定義や管理設定の変更後に利用枠を使って再確認する場合は、件数と目的を別に示して承認を得る。失敗および再投入もこの上限に数え、自動で再試行しない。上限に達した場合は追加投入せず停止して報告する。
 
 ## 5. 起動・停止（フォアグラウンド）
 
@@ -1019,7 +1234,7 @@ grep 'Max open files' /proc/"$(pgrep -f 'agent-runner serve')"/limits
 
 ### 11.4 テンプレートを変更したとき（本リポジトリの保守）
 
-`examples/workflows/`・`examples/jobs/`・`examples/launchd/` の YAML・JSON・シェルだけを変更する PR では、`go.yml` の `paths` に該当せず、Go の CI が自動では動かない。対象の ref で `go.yml` を `workflow_dispatch` で起動し、配布物の恒久テストを確認する。
+`examples/workflows/`・`examples/jobs/`・`examples/launchd/` の YAML・JSON・シェルや、本書の §4.11 だけを変更する PR では、`go.yml` の `paths` に該当せず、Go の CI が自動では動かない。対象の ref で `go.yml` を `workflow_dispatch` で起動し、配布物と手順書のコマンドの恒久テストを確認する。
 
 ### 11.5 ログから原因を調べる
 
@@ -1067,7 +1282,7 @@ grep '"job_id":"12"' "$AR_HOME/logs/stderr.log"
 | 連続 2 件（G09） | 同じ固定パスを使う 2 件で、前件の終端だけでは後件を投入しないこと。受領と初期化の後だけ後件を許すこと。前件の一時物・HOME・`CODEX_HOME`・`COPILOT_HOME` の履歴が後件から見えず、自動再開もないこと。未準備・非空・分離不明では副作用ゼロで `判定: ESCALATE` になり、前件の証跡が変わらないこと |
 | Copilot の実効境界（REQ-0005 G05） | 非 root のサービス UID と版 `1.0.129` で確認する。<br>(1) 固定モデル・推論レベルが実際に使われ、GitHub 接続時も §4.7 のツールだけが提示される。<br>(2) 割当 Worktree で、7 工程の HEAD と `targetSha` が一致する。<br>(3) シェルと組込みツールの双方で、工程外の書込み・通信・秘密の参照が拒否される。Git 共通ディレクトリ・個別の gitdir・`.git`・`AR_TRUSTED` に書き込めない。<br>(4) 書込 2 工程の `apply_patch` が許可先だけを編集し、計画レビューの検証器が結果を返す。<br>(5) 書込 2 工程の子プロセスに Go の 8 項目が渡り、オフラインの Go・`golangci-lint` の検証と、Linux の cgo ビルド・`go test -race ./...` が成功する。`GOTELEMETRY` は `go env` では `local` と表示されるため、環境変数の値で照合する。<br>(6) 正常終了・異常終了の後に、前件の履歴と CLI の一時領域が次件から見えない。<br>**macOS（27.2.1）では `integration-test` 1 工程について `/usr/include` 不在下での起動・Seatbelt 書込拒否・Go 環境伝搬・`/private/tmp/copilot-<uuid>` を確認済み。導入先では全 7 工程通し、別 UID・ACL・リンク保護、オフライン lint、期限切れ後の履歴分離を確認する** |
 | 認証と費用 | 各 CLI の実認証・実推論で有効なモデルと推論レベル、利用条件・外部送信・課金・クォータ到達時の挙動。承認されたアカウントだけを使い、秘密や私用 HOME を入力に混ぜない |
-| `claude-sub`・`codex-sub` の実効境界と実認証（G05・G06） | macOS 手動 `serve` での、普段の HOME・`/Library/Keychains`・`AR_HOME`・`AR_SLOT/output` の読取遮断、hook/MCP/自動読込の抑止、無認証負例（代替経路 0 件）、実推論での結果 v1 スキーマ受理と割当照合（[§4.11](#411-サブスクリプション専用ログイン定義claude-subcodex-subの導入と自己確認) の手順 6 に従い確認） |
+| `claude-sub`・`codex-sub` の実効境界と実認証（G05・G06） | macOS 手動 `serve` での、普段の HOME・`/Library/Keychains`・`AR_HOME`・`AR_SLOT/output` の読取遮断、専用ホームと認証の保護先の相互遮断、専用 `HOME` での Git・Go の警告、hook/MCP/自動読込の抑止、無認証負例（代替経路 0 件）、同じ `serve` での交互実行と子の環境変数、実推論での結果 v1 スキーマ受理と割当照合（[§4.11](#411-サブスクリプション専用ログイン定義claude-subcodex-subの導入と自己確認) の手順 6 に従い確認） |
 
 **Copilot の確認済みの範囲**: Linux で、認証なしの起動とループバックのモックに対する 7 工程の境界・オフライン Go/lint・次件分離を実測済み。さらに macOS 27.2.1 で、最小権限 fine-grained PAT による `gpt-6.2-sol`・`medium` 実推論、`apply_patch`・Go 環境伝搬・Seatbelt 書込/通信拒否・`/private/tmp/copilot-<uuid>`（`integration-test` 1 工程）を確認した。導入先ごとの契約・課金・全 7 工程通し・別 UID 配置での確認の代わりにはならない。記録は [配布プロファイルの README](../examples/jobs/README.md) から参照できる。
 

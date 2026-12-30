@@ -15,11 +15,13 @@ import (
 
 const (
 	// markerAssignedWorktree はラッパーが起動時の割当 Worktree の実パスに置き換える差込位置（配置後も残る）。
-	markerAssignedWorktree = "@AGENT-RUNNER-ASSIGNED-WORKTREE@"
-	markerUserHome         = "/ABSOLUTE/PATH/TO/USER-HOME"
-	markerRunnerHome       = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME"
-	markerGitCommonDir     = "/ABSOLUTE/PATH/TO/GIT-COMMON-DIR"
-	claudeSubOutput        = markerSlot + "/output"
+	markerAssignedWorktree  = "@AGENT-RUNNER-ASSIGNED-WORKTREE@"
+	markerUserHome          = "/ABSOLUTE/PATH/TO/USER-HOME"
+	markerRunnerHome        = "/ABSOLUTE/PATH/TO/AGENT-RUNNER-HOME"
+	markerCodexSubHome      = "/ABSOLUTE/PATH/TO/CODEX-SUB-HOME"
+	markerCodexSubCodexHome = "/ABSOLUTE/PATH/TO/CODEX-SUB-CODEX-HOME"
+	markerGitCommonDir      = "/ABSOLUTE/PATH/TO/GIT-COMMON-DIR"
+	claudeSubOutput         = markerSlot + "/output"
 )
 
 func TestClaudeSubSamplesPrepareFixedInvocation(t *testing.T) {
@@ -131,7 +133,10 @@ func TestClaudeSubSamplesFixSettings(t *testing.T) {
 
 // claudeSubSettings は Bash（sandbox）と Read・Edit（permissions）の両方に保護先を適用した期待値。
 func claudeSubSettings(stage string) map[string]any {
-	denyRead := []any{"~", markerUserHome, markerRunnerHome, claudeSubOutput, "/Library/Keychains", markerWorktrees}
+	denyRead := []any{
+		"~", markerUserHome, markerRunnerHome, markerCodexSubHome, markerCodexSubCodexHome,
+		claudeSubOutput, "/Library/Keychains", markerWorktrees,
+	}
 	denyWrite := []any{
 		"~", markerGitCommonDir, claudeAssignment, claudeSubOutput,
 		"/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp",
@@ -152,6 +157,8 @@ func claudeSubSettings(stage string) map[string]any {
 			"Read(~/**)", "Edit(~/**)",
 			"Read(/" + markerUserHome + "/**)", "Edit(/" + markerUserHome + "/**)",
 			"Read(/" + markerRunnerHome + "/**)", "Edit(/" + markerRunnerHome + "/**)",
+			"Read(/" + markerCodexSubHome + "/**)", "Edit(/" + markerCodexSubHome + "/**)",
+			"Read(/" + markerCodexSubCodexHome + "/**)", "Edit(/" + markerCodexSubCodexHome + "/**)",
 			"Read(/" + claudeSubOutput + "/**)", "Edit(/" + claudeSubOutput + "/**)",
 			"Edit(.git)", "Edit(.git/**)",
 		}},
